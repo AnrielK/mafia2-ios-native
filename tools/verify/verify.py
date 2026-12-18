@@ -33,6 +33,8 @@ names = {f: "f_%08x" % f for f in starts}
 
 # ---- pick and translate ----
 rng.shuffle(starts)
+if os.environ.get("VONLY"):
+    starts = [int(x, 16) for x in os.environ["VONLY"].split(",")]
 chosen, sources, why = [], [], {}
 for f in starts:
     if len(chosen) >= count:
@@ -65,8 +67,9 @@ with open(csrc, "w") as fo:
     fo.write("\nstatic GuestFn g_tab[] = {%s};\n" % ", ".join("f_%08x" % f for f in chosen))
     fo.write("""
 void set_mem(uint8_t* m) { g_mem = m; }
-int run(int i, uint32_t* r, uint32_t* fl) {
+int run(int i, uint32_t* r, uint32_t* fl, double* st0, uint32_t* top) {
     Ctx c; memset(&c, 0, sizeof c);
+    c.fpu_cw = 0x27f; c.mxcsr = 0x1f80;
     memcpy(c.r, r, 32);
     c.cf = fl[0]; c.zf = fl[1]; c.sf = fl[2]; c.of = fl[3]; c.pf = fl[4]; c.af = fl[5];
     int k = setjmp(g_jb);
@@ -74,6 +77,7 @@ int run(int i, uint32_t* r, uint32_t* fl) {
     g_tab[i](&c);
     memcpy(r, c.r, 32);
     fl[0] = c.cf; fl[1] = c.zf; fl[2] = c.sf; fl[3] = c.of; fl[4] = c.pf; fl[5] = c.af;
+    *st0 = c.st[c.st_top & 7]; *top = c.st_top;
     return 0;
 }
 """)
@@ -183,6 +187,12 @@ for i, f in enumerate(chosen):
             uc.reg_write(r, v)
         ef = 0x202 | flags[0] | flags[4] << 2 | flags[5] << 4 | flags[1] << 6 | flags[2] << 7 | flags[3] << 11
         uc.reg_write(U.UC_X86_REG_EFLAGS, ef)
+        uc.reg_write(U.UC_X86_REG_FPCW, 0x27f)
+        uc.reg_write(U.UC_X86_REG_FPSW, 0)
+        uc.reg_write(U.UC_X86_REG_FPTAG, 0xffff)
+        uc.reg_write(U.UC_X86_REG_MXCSR, 0x1f80)
+        for xr in range(8):
+            uc.reg_write(U.UC_X86_REG_XMM0 + xr, 0)
         try:
             uc.emu_start(f, SENTINEL, count=200000)
         except unicorn.UcError:
@@ -198,6 +208,8 @@ for i, f in enumerate(chosen):
         u_regs = [uc.reg_read(r) for r in [U.UC_X86_REG_EAX, U.UC_X86_REG_ECX, U.UC_X86_REG_EDX, U.UC_X86_REG_EBX,
                                            U.UC_X86_REG_ESP, U.UC_X86_REG_EBP, U.UC_X86_REG_ESI, U.UC_X86_REG_EDI]]
         u_ef = uc.reg_read(U.UC_X86_REG_EFLAGS)
+        u_top = (uc.reg_read(U.UC_X86_REG_FPSW) >> 11) & 7
+        u_st0 = uc.reg_read(U.UC_X86_REG_FP0 + u_top)
         u_flags = [u_ef & 1, u_ef >> 6 & 1, u_ef >> 7 & 1, u_ef >> 11 & 1, u_ef >> 2 & 1, u_ef >> 4 & 1]
         u_arena, u_stack, u_data = bytes(uc.mem_read(ARENA, ARENA_SZ)), bytes(uc.mem_read(STACK, STACK_SZ)), bytes(uc.mem_read(DATA_LO, DATA_HI - DATA_LO))
         # translated
@@ -209,7 +221,8 @@ for i, f in enumerate(chosen):
             WIN[p_:p_ + 0x1000] = content
         cr = (ctypes.c_uint32 * 8)(*regs)
         cf = (ctypes.c_uint32 * 6)(*flags)
-        k = L.run(i, cr, cf)
+        st0, top = ctypes.c_double(), ctypes.c_uint32()
+        k = L.run(i, cr, cf, ctypes.byref(st0), ctypes.byref(top))
         if k:
             skipped += 1
             skip_why["dispatch"] = skip_why.get("dispatch", 0) + 1
@@ -223,9 +236,19 @@ for i, f in enumerate(chosen):
             mine = WIN[lo:lo + len(ub)]
             if mine != ub:
                 d = next(j for j in range(len(ub)) if mine[j] != ub[j])
-                mism.append("%s at %08x: %02x/%02x" % (nm, lo + d, mine[d], ub[d]))
+                d &= ~3
+                mism.append("%s at %08x: %s/%s" % (nm, lo + d, bytes(mine[d:d + 4])[::-1].hex(), bytes(ub[d:d + 4])[::-1].hex()))
+        if top.value != u_top:
+            mism.append("x87 top %d/%d" % (top.value, u_top))
+        elif u_top != 0:
+            mant, ex = u_st0
+            uv = 0.0 if mant == 0 else (-1 if ex & 0x8000 else 1) * mant * 2.0 ** ((ex & 0x7fff) - 16383 - 63)
+            if not (uv == st0.value or (uv != uv and st0.value != st0.value)):
+                mism.append("st0 %r/%r" % (st0.value, uv))
         if mism:
             fails += 1
+            if os.environ.get("VONLY"):
+                print("regs in", ["%08x" % x for x in regs], "extra pages", ["%08x" % p_ for p_ in extra_pages], mism)
             if fails == 1:
                 report.append("f_%08x: %s" % (f, "; ".join(mism)))
         else:

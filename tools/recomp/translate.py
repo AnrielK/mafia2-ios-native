@@ -8,6 +8,8 @@
 #
 # Supported so far: the integer instruction set used by compiled C/C++ code, string instructions with rep, switch
 # tables. x87 and SSE come next; a function using anything not handled raises Unsupported and is listed as such.
+import os
+import re
 import capstone
 import pefile
 from capstone import x86 as X
@@ -271,6 +273,19 @@ class Fn:
                 e("  uint32_t kk = k %% %d; r = kk ? ((a >> kk) | (a << (%d - kk))) & %s : a; c->cf = (r >> %d) & 1;" % (n, n, M, n - 1))
                 e("  c->of = ((r >> %d) ^ (r >> %d)) & 1;" % (n - 1, n - 2))
             e("  " + self.write(ops[0], "r") + " } }")
+        elif m in ("rcl", "rcr"):
+            a = self.read(ops[0])
+            cnt = self.read(ops[1]) if len(ops) > 1 else "1u"
+            e("{ uint32_t k = ((%s) & 31u) %% %d; uint64_t v = ((uint64_t)c->cf << %d) | (%s);" % (cnt, n + 1, n, a))
+            e("  for (uint32_t j = 0; j < k; ++j) v = %s;" % (
+                "((v << 1) | (v >> %d)) & 0x%xull" % (n, (1 << (n + 1)) - 1) if m == "rcl" else
+                "((v >> 1) | ((v & 1) << %d)) & 0x%xull" % (n, (1 << (n + 1)) - 1)))
+            e("  if (k) { uint32_t r = (uint32_t)v & %s; c->cf = (v >> %d) & 1;" % (M, n))
+            if m == "rcl":
+                e("    c->of = ((r >> %d) & 1) ^ c->cf;" % (n - 1))
+            else:
+                e("    c->of = ((r >> %d) ^ (r >> %d)) & 1;" % (n - 1, n - 2))
+            e("    " + self.write(ops[0], "r") + " } }")
         elif m in ("shld", "shrd"):
             if n != 32:
                 raise Unsupported("16-bit shld")
@@ -310,9 +325,17 @@ class Fn:
                 raise Unsupported("mul16")
         elif m in ("div", "idiv"):
             a = self.read(ops[0])
-            if n != 32:
-                raise Unsupported("div8/16")
-            if m == "div":
+            if n == 8:
+                if m == "div":
+                    e("{ uint32_t t = c->r[0] & 0xffffu, d = %s; uint32_t q = t / d, r = t %% d; c->r[0] = (c->r[0] & 0xffff0000u) | ((r & 0xff) << 8) | (q & 0xff); }" % a)
+                else:
+                    e("{ int32_t t = (int16_t)c->r[0], d = (int8_t)%s; int32_t q = t / d, r = t %% d; c->r[0] = (c->r[0] & 0xffff0000u) | (((uint32_t)r & 0xff) << 8) | ((uint32_t)q & 0xff); }" % a)
+            elif n == 16:
+                if m == "div":
+                    e("{ uint32_t t = ((c->r[2] & 0xffffu) << 16) | (c->r[0] & 0xffffu), d = %s; uint32_t q = t / d, r = t %% d; c->r[0] = (c->r[0] & 0xffff0000u) | (q & 0xffffu); c->r[2] = (c->r[2] & 0xffff0000u) | (r & 0xffffu); }" % a)
+                else:
+                    e("{ int32_t t = (int32_t)(((c->r[2] & 0xffffu) << 16) | (c->r[0] & 0xffffu)), d = (int16_t)%s; int32_t q = t / d, r = t %% d; c->r[0] = (c->r[0] & 0xffff0000u) | ((uint32_t)q & 0xffffu); c->r[2] = (c->r[2] & 0xffff0000u) | ((uint32_t)r & 0xffffu); }" % a)
+            elif m == "div":
                 e("{ uint64_t t = ((uint64_t)c->r[2] << 32) | c->r[0]; uint32_t d = %s; c->r[0] = (uint32_t)(t / d); c->r[2] = (uint32_t)(t %% d); }" % a)
             else:
                 e("{ int64_t t = (int64_t)(((uint64_t)c->r[2] << 32) | c->r[0]); int32_t d = (int32_t)%s; c->r[0] = (uint32_t)(int32_t)(t / d); c->r[2] = (uint32_t)(int32_t)(t %% d); }" % a)
@@ -324,6 +347,14 @@ class Fn:
             e(self.reg_write("ax", "(uint32_t)(int16_t)(int8_t)c->r[0]"))
         elif m == "cwd":
             e(self.reg_write("dx", "(c->r[0] & 0x8000u) ? 0xffffu : 0u"))
+        elif m in ("bsf", "bsr"):
+            a = self.read(ops[1])
+            f = "__builtin_ctz(v)" if m == "bsf" else "(31 - __builtin_clz(v))"
+            e("{ uint32_t v = %s; c->zf = v == 0; if (v) { %s } }" % (a, self.write(ops[0], f)))
+        elif m == "pushfd":
+            e("{ uint32_t v = c->cf | 2u | (c->pf << 2) | (c->af << 4) | (c->zf << 6) | (c->sf << 7) | (c->df << 10) | (c->of << 11); c->r[4] -= 4; W32(c->r[4], v); }")
+        elif m == "popfd":
+            e("{ uint32_t v = R32(c->r[4]); c->r[4] += 4; c->cf = v & 1; c->pf = (v >> 2) & 1; c->af = (v >> 4) & 1; c->zf = (v >> 6) & 1; c->sf = (v >> 7) & 1; c->df = (v >> 10) & 1; c->of = (v >> 11) & 1; }")
         elif m == "push":
             v = self.read(ops[0], 4)
             e("{ uint32_t v = %s; c->r[4] -= 4; W32(c->r[4], v); }" % v)
@@ -353,9 +384,8 @@ class Fn:
             e("c->df = %d;" % (m == "std"))
         elif m in ("stc", "clc", "cmc"):
             e({"stc": "c->cf = 1;", "clc": "c->cf = 0;", "cmc": "c->cf ^= 1;"}[m])
-        elif m in ("movsb", "movsw", "movsd", "stosb", "stosw", "stosd", "lodsb", "lodsd", "scasb", "cmpsb"):
-            if m == "movsd" and ops and ops[0].type == X.X86_OP_REG:
-                raise Unsupported("sse movsd")
+        elif m in ("movsb", "movsw", "movsd", "stosb", "stosw", "stosd", "lodsb", "lodsw", "lodsd", "scasb", "scasw",
+                   "scasd", "cmpsb", "cmpsw", "cmpsd") and not any(self.is_x(o) for o in ops):
             self.string_op(m, rep)
         elif m == "jmp":
             t = ops[0]
@@ -397,6 +427,322 @@ class Fn:
             e("c->r[4] += %d; return;" % (4 + k))
         elif m in ("int3", "hlt", "ud2"):
             e("__builtin_trap();")
+        elif m in ("sahf", "lahf"):
+            if m == "sahf":
+                e("{ uint32_t h = c->r[0] >> 8; c->cf = h & 1; c->pf = (h >> 2) & 1; c->af = (h >> 4) & 1; c->zf = (h >> 6) & 1; c->sf = (h >> 7) & 1; }")
+            else:
+                e(self.reg_write("ah", "c->cf | 2u | (c->pf << 2) | (c->af << 4) | (c->zf << 6) | (c->sf << 7)"))
+        elif m.startswith("f"):
+            self.x87(ins, m, ops)
+        else:
+            self.sse(ins, m, ops)
+
+    # ---- x87 ----
+    def st(self, op):
+        name = self.regname(op.reg)
+        if not name.startswith("st"):
+            raise Unsupported("x87 operand " + name)
+        return int(name[3]) if "(" in name else 0
+
+    def fmem(self, op, integer=False):
+        a = self.addr(op)
+        if integer:
+            return {2: "(double)(int16_t)R16(%s)", 4: "(double)(int32_t)R32(%s)", 8: "(double)(int64_t)R64(%s)"}[op.size] % a
+        return {4: "(double)RF32(%s)", 8: "RF64(%s)", 10: "F80Load(%s)"}[op.size] % a
+
+    def x87(self, ins, m, ops):
+        e = self.out.append
+        R = lambda i: "ST(%d)" % i  # noqa: E731
+        consts = {"fldz": "0.0", "fld1": "1.0", "fldpi": "M_PI", "fldl2e": "M_LOG2E", "fldln2": "M_LN2",
+                  "fldlg2": "0.30102999566398119521", "fldl2t": "3.32192809488736234787"}
+        arith = {"fadd": "%s + %s", "fsub": "%s - %s", "fmul": "%s * %s", "fdiv": "%s / %s"}
+        if m in consts:
+            e("FPush(c, %s);" % consts[m])
+        elif m in ("fld", "fild"):
+            if ops[0].type == X.X86_OP_REG:
+                e("{ double v = %s; FPush(c, v); }" % R(self.st(ops[0])))
+            else:
+                e("FPush(c, %s);" % self.fmem(ops[0], m == "fild"))
+        elif m in ("fst", "fstp"):
+            if ops[0].type == X.X86_OP_REG:
+                e("%s = ST(0);" % R(self.st(ops[0])))
+            else:
+                a = self.addr(ops[0])
+                e({4: "WF32(%s, ST(0));", 8: "WF64(%s, ST(0));", 10: "F80Store(%s, ST(0));"}[ops[0].size] % a)
+            if m == "fstp":
+                e("FPop(c);")
+        elif m in ("fist", "fistp", "fisttp"):
+            a = self.addr(ops[0])
+            if m == "fisttp":
+                e({2: "W16(%s, (uint16_t)FTrunc32(ST(0)));", 4: "W32(%s, FTrunc32(ST(0)));",
+                   8: "W64(%s, (uint64_t)(int64_t)trunc(ST(0)));"}[ops[0].size] % a)
+            else:
+                e({2: "W16(%s, FToI16(c, ST(0)));", 4: "W32(%s, FToI32(c, ST(0)));", 8: "W64(%s, FToI64(c, ST(0)));"}[ops[0].size] % a)
+            if m != "fist":
+                e("FPop(c);")
+        elif m.rstrip("p").rstrip("r") in arith or (m.startswith("fi") and ("f" + m[2:]).rstrip("r") in arith):
+            integer = m.startswith("fi")
+            base = "f" + m[2:] if integer else m
+            pop = base.endswith("p")
+            base = base.rstrip("p")
+            rev = base.endswith("r")
+            base = base.rstrip("r")
+            expr = arith[base]
+            if len(ops) == 1 and ops[0].type == X.X86_OP_MEM:
+                b = self.fmem(ops[0], integer)
+                e("ST(0) = FPrec(c, %s);" % (expr % ((b, "ST(0)") if rev else ("ST(0)", b))))
+            else:
+                if len(ops) == 0:
+                    d, s_ = 1, 0
+                elif len(ops) == 1 and ins.bytes[0] == 0xD8:
+                    d, s_ = 0, self.st(ops[0])
+                elif len(ops) == 1:
+                    d, s_ = self.st(ops[0]), 0
+                else:
+                    d, s_ = self.st(ops[0]), self.st(ops[1])
+                e("%s = FPrec(c, %s);" % (R(d), expr % ((R(s_), R(d)) if rev else (R(d), R(s_)))))
+                if pop:
+                    e("FPop(c);")
+        elif m in ("fchs", "fabs", "fsqrt", "fsin", "fcos", "frndint", "f2xm1"):
+            f = {"fchs": "-ST(0)", "fabs": "fabs(ST(0))", "fsqrt": "FPrec(c, sqrt(ST(0)))", "fsin": "sin(ST(0))",
+                 "fcos": "cos(ST(0))", "frndint": "FRound(c, ST(0))", "f2xm1": "exp2(ST(0)) - 1.0"}[m]
+            e("ST(0) = %s;" % f)
+            if m in ("fsin", "fcos"):
+                e("c->fpu_sw &= ~0x400u;")
+        elif m == "fsincos":
+            e("{ double v = ST(0); ST(0) = sin(v); FPush(c, cos(v)); c->fpu_sw &= ~0x400u; }")
+        elif m == "fptan":
+            e("{ ST(0) = tan(ST(0)); FPush(c, 1.0); c->fpu_sw &= ~0x400u; }")
+        elif m == "fpatan":
+            e("{ double v = atan2(ST(1), ST(0)); FPop(c); ST(0) = v; }")
+        elif m == "fyl2x":
+            e("{ double v = ST(1) * log2(ST(0)); FPop(c); ST(0) = v; }")
+        elif m == "fyl2xp1":
+            e("{ double v = ST(1) * log1p(ST(0)) / M_LN2; FPop(c); ST(0) = v; }")
+        elif m == "fscale":
+            e("ST(0) = ldexp(ST(0), (int)trunc(ST(1)));")
+        elif m in ("fprem", "fprem1"):
+            e("FPrem(c, %d);" % (m == "fprem1"))
+        elif m == "fxch":
+            i = self.st(ops[0]) if ops else 1
+            if len(ops) == 2:
+                i = self.st(ops[1]) if self.st(ops[0]) == 0 else self.st(ops[0])
+            e("{ double t = ST(0); ST(0) = %s; %s = t; }" % (R(i), R(i)))
+        elif m in ("fcom", "fcomp", "fcompp", "fucom", "fucomp", "fucompp", "ficom", "ficomp", "ftst"):
+            if m == "ftst":
+                b = "0.0"
+            elif not ops:
+                b = R(1)
+            elif ops[0].type == X.X86_OP_MEM:
+                b = self.fmem(ops[0], m.startswith("fi"))
+            else:
+                b = R(self.st(ops[-1]))
+            e("FCompare(c, ST(0), %s);" % b)
+            pops = 2 if m.endswith("pp") else 1 if m.endswith("p") else 0
+            e("FPop(c);" * pops)
+        elif m in ("fcomi", "fcomip", "fucomi", "fucomip", "fcompi", "fucompi"):
+            e("FCompareFlags(c, ST(0), %s);" % R(self.st(ops[-1])))
+            if m.endswith("p") or m.endswith("pi"):
+                e("FPop(c);")
+        elif m == "fxam":
+            e("FExamine(c, ST(0));")
+        elif m in ("fnstsw", "fstsw"):
+            if ops and ops[0].type == X.X86_OP_REG:
+                e(self.reg_write("ax", "FStatus(c)"))
+            else:
+                e("W16(%s, (uint16_t)FStatus(c));" % self.addr(ops[0]))
+        elif m in ("fnstcw", "fstcw"):
+            e("W16(%s, (uint16_t)c->fpu_cw);" % self.addr(ops[0]))
+        elif m == "fldcw":
+            e("c->fpu_cw = R16(%s);" % self.addr(ops[0]))
+        elif m in ("fninit", "finit"):
+            e("c->fpu_cw = 0x37f; c->fpu_sw = 0; c->st_top = 0;")
+        elif m in ("fnclex", "fclex"):
+            e("c->fpu_sw &= 0x7f00u;")
+        elif m == "ffree":
+            pass
+        elif m == "fdecstp":
+            e("c->st_top = (c->st_top - 1) & 7;")
+        elif m == "fincstp":
+            e("c->st_top = (c->st_top + 1) & 7;")
+        elif m.startswith("fcmov"):
+            cc = {"fcmovb": "c->cf", "fcmovnb": "!c->cf", "fcmove": "c->zf", "fcmovne": "!c->zf",
+                  "fcmovbe": "(c->cf | c->zf)", "fcmovnbe": "!(c->cf | c->zf)", "fcmovu": "c->pf", "fcmovnu": "!c->pf"}
+            if m not in cc:
+                raise Unsupported(m)
+            e("if (%s) ST(0) = %s;" % (cc[m], R(self.st(ops[-1]))))
+        else:
+            raise Unsupported(m)
+
+    # ---- SSE ----
+    def xr(self, op):
+        name = self.regname(op.reg)
+        if not name.startswith("xmm"):
+            raise Unsupported("operand " + name)
+        return "c->xmm[%s]" % name[3:]
+
+    def is_x(self, op):
+        return op.type == X.X86_OP_REG and self.regname(op.reg).startswith("xmm")
+
+    def f32src(self, op):
+        return "%s.f[0]" % self.xr(op) if self.is_x(op) else "RF32(%s)" % self.addr(op)
+
+    def f64src(self, op):
+        return "%s.d[0]" % self.xr(op) if self.is_x(op) else "RF64(%s)" % self.addr(op)
+
+    def load128(self, op):
+        """A statement loading the 128-bit operand into local `Xmm s`."""
+        if self.is_x(op):
+            return "Xmm s = %s;" % self.xr(op)
+        a = self.addr(op)
+        return "Xmm s; memcpy(&s, G(%s), 16);" % a
+
+    CMP_PRED = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"]
+
+    def sse(self, ins, m, ops):
+        e = self.out.append
+        for k_, pr in enumerate(self.CMP_PRED):
+            for suf in ("ps", "ss", "sd"):
+                if m == "cmp" + pr + suf:
+                    m = "cmp" + suf
+                    ops = list(ops) + [type("Imm", (), {"imm": k_})()]
+        ps = {"addps": "+", "subps": "-", "mulps": "*", "divps": "/"}
+        ss = {"addss": "+", "subss": "-", "mulss": "*", "divss": "/"}
+        sd = {"addsd": "+", "subsd": "-", "mulsd": "*", "divsd": "/"}
+        if m in ss:
+            e("%s.f[0] = %s.f[0] %s %s;" % (self.xr(ops[0]), self.xr(ops[0]), ss[m], self.f32src(ops[1])))
+        elif m in sd:
+            e("%s.d[0] = %s.d[0] %s %s;" % (self.xr(ops[0]), self.xr(ops[0]), sd[m], self.f64src(ops[1])))
+        elif m in ps:
+            e("{ %s for (int i = 0; i < 4; ++i) %s.f[i] = %s.f[i] %s s.f[i]; }" % (self.load128(ops[1]), self.xr(ops[0]), self.xr(ops[0]), ps[m]))
+        elif m in ("minss", "maxss"):
+            d = self.xr(ops[0])
+            op_ = "<" if m == "minss" else ">"
+            e("{ float a = %s.f[0], b = %s; %s.f[0] = (a %s b) ? a : b; }" % (d, self.f32src(ops[1]), d, op_))
+        elif m in ("minps", "maxps"):
+            d = self.xr(ops[0])
+            op_ = "<" if m == "minps" else ">"
+            e("{ %s for (int i = 0; i < 4; ++i) %s.f[i] = (%s.f[i] %s s.f[i]) ? %s.f[i] : s.f[i]; }" % (self.load128(ops[1]), d, d, op_, d))
+        elif m in ("sqrtss", "rsqrtss", "rcpss"):
+            f = {"sqrtss": "sqrtf(%s)", "rsqrtss": "1.0f / sqrtf(%s)", "rcpss": "1.0f / (%s)"}[m]
+            e("%s.f[0] = %s;" % (self.xr(ops[0]), f % self.f32src(ops[1])))
+        elif m in ("sqrtps", "rsqrtps", "rcpps"):
+            f = {"sqrtps": "sqrtf(s.f[i])", "rsqrtps": "1.0f / sqrtf(s.f[i])", "rcpps": "1.0f / s.f[i]"}[m]
+            e("{ %s for (int i = 0; i < 4; ++i) %s.f[i] = %s; }" % (self.load128(ops[1]), self.xr(ops[0]), f))
+        elif m in ("andps", "andnps", "orps", "xorps", "pand", "pandn", "por", "pxor", "andpd", "xorpd", "orpd", "andnpd"):
+            d = self.xr(ops[0])
+            if m in ("xorps", "pxor", "xorpd") and self.is_x(ops[1]) and ops[0].reg == ops[1].reg:
+                e("%s.q[0] = %s.q[1] = 0;" % (d, d))
+                return
+            f = {"and": "%s.q[i] & s.q[i]", "andn": "~%s.q[i] & s.q[i]", "or": "%s.q[i] | s.q[i]", "xor": "%s.q[i] ^ s.q[i]"}
+            k = m.lstrip("p").replace("ps", "").replace("pd", "") if not m.startswith("p") else m[1:]
+            e("{ %s for (int i = 0; i < 2; ++i) %s.q[i] = %s; }" % (self.load128(ops[1]), d, f[k] % d))
+        elif m in ("movaps", "movups", "movdqa", "movdqu", "movapd", "movupd"):
+            if self.is_x(ops[0]):
+                e("{ %s %s = s; }" % (self.load128(ops[1]), self.xr(ops[0])))
+            else:
+                e("memcpy(G(%s), &%s, 16);" % (self.addr(ops[0]), self.xr(ops[1])))
+        elif m == "movss":
+            if self.is_x(ops[0]) and self.is_x(ops[1]):
+                e("%s.u[0] = %s.u[0];" % (self.xr(ops[0]), self.xr(ops[1])))
+            elif self.is_x(ops[0]):
+                e("{ Xmm* d = &%s; d->u[0] = R32(%s); d->u[1] = d->u[2] = d->u[3] = 0; }" % (self.xr(ops[0]), self.addr(ops[1])))
+            else:
+                e("W32(%s, %s.u[0]);" % (self.addr(ops[0]), self.xr(ops[1])))
+        elif m == "movsd":
+            if self.is_x(ops[0]) and self.is_x(ops[1]):
+                e("%s.q[0] = %s.q[0];" % (self.xr(ops[0]), self.xr(ops[1])))
+            elif self.is_x(ops[0]):
+                e("{ Xmm* d = &%s; d->q[0] = R64(%s); d->q[1] = 0; }" % (self.xr(ops[0]), self.addr(ops[1])))
+            else:
+                e("W64(%s, %s.q[0]);" % (self.addr(ops[0]), self.xr(ops[1])))
+        elif m in ("movd", "movq"):
+            if self.is_x(ops[0]):
+                if m == "movd":
+                    e("{ Xmm* d = &%s; uint32_t v = %s; d->q[0] = v; d->q[1] = 0; }" % (self.xr(ops[0]), self.read(ops[1], 4)))
+                else:
+                    src = "%s.q[0]" % self.xr(ops[1]) if self.is_x(ops[1]) else "R64(%s)" % self.addr(ops[1])
+                    e("{ Xmm* d = &%s; uint64_t v = %s; d->q[0] = v; d->q[1] = 0; }" % (self.xr(ops[0]), src))
+            else:
+                if m == "movd":
+                    e(self.write(ops[0], "%s.u[0]" % self.xr(ops[1]), 4))
+                else:
+                    e("W64(%s, %s.q[0]);" % (self.addr(ops[0]), self.xr(ops[1])))
+        elif m in ("movlps", "movhps", "movlpd", "movhpd"):
+            hi = "h" in m[3]
+            if self.is_x(ops[0]):
+                e("%s.q[%d] = R64(%s);" % (self.xr(ops[0]), hi, self.addr(ops[1])))
+            else:
+                e("W64(%s, %s.q[%d]);" % (self.addr(ops[0]), self.xr(ops[1]), hi))
+        elif m in ("movhlps", "movlhps"):
+            if m == "movhlps":
+                e("%s.q[0] = %s.q[1];" % (self.xr(ops[0]), self.xr(ops[1])))
+            else:
+                e("%s.q[1] = %s.q[0];" % (self.xr(ops[0]), self.xr(ops[1])))
+        elif m == "shufps":
+            imm = ops[2].imm & 0xff
+            d = self.xr(ops[0])
+            e("{ %s Xmm a = %s; %s.u[0] = a.u[%d]; %s.u[1] = a.u[%d]; %s.u[2] = s.u[%d]; %s.u[3] = s.u[%d]; }" % (
+                self.load128(ops[1]), d, d, imm & 3, d, imm >> 2 & 3, d, imm >> 4 & 3, d, imm >> 6 & 3))
+        elif m in ("unpcklps", "unpckhps"):
+            d = self.xr(ops[0])
+            k = 0 if m == "unpcklps" else 2
+            e("{ %s Xmm a = %s; %s.u[0] = a.u[%d]; %s.u[1] = s.u[%d]; %s.u[2] = a.u[%d]; %s.u[3] = s.u[%d]; }" % (
+                self.load128(ops[1]), d, d, k, d, k, d, k + 1, d, k + 1))
+        elif m in ("comiss", "ucomiss"):
+            e("FCompareFlags(c, %s.f[0], %s);" % (self.xr(ops[0]), self.f32src(ops[1])))
+        elif m in ("comisd", "ucomisd"):
+            e("FCompareFlags(c, %s.d[0], %s);" % (self.xr(ops[0]), self.f64src(ops[1])))
+        elif m == "cmpsd" and self.is_x(ops[0]):
+            imm = ops[2].imm & 7
+            cmp_ = ["a == b", "a < b", "a <= b", "a != a || b != b", "!(a == b)", "!(a < b)", "!(a <= b)", "a == a && b == b"][imm]
+            d = self.xr(ops[0])
+            e("{ double a = %s.d[0], b = %s; %s.q[0] = (%s) ? ~0ull : 0; }" % (d, self.f64src(ops[1]), d, cmp_))
+        elif m in ("cmpss", "cmpps"):
+            imm = ops[2].imm & 7
+            cmp_ = ["a == b", "a < b", "a <= b", "a != a || b != b", "!(a == b)", "!(a < b)", "!(a <= b)", "a == a && b == b"][imm]
+            d = self.xr(ops[0])
+            if m == "cmpss":
+                e("{ float a = %s.f[0], b = %s; %s.u[0] = (%s) ? 0xffffffffu : 0; }" % (d, self.f32src(ops[1]), d, cmp_))
+            else:
+                e("{ %s for (int i = 0; i < 4; ++i) { float a = %s.f[i], b = s.f[i]; %s.u[i] = (%s) ? 0xffffffffu : 0; } }" % (self.load128(ops[1]), d, d, cmp_))
+        elif m == "cvtsi2ss":
+            e("%s.f[0] = (float)(int32_t)%s;" % (self.xr(ops[0]), self.read(ops[1], 4)))
+        elif m == "cvtsi2sd":
+            e("%s.d[0] = (double)(int32_t)%s;" % (self.xr(ops[0]), self.read(ops[1], 4)))
+        elif m == "cvttss2si":
+            e(self.write(ops[0], "FTrunc32(%s)" % self.f32src(ops[1])))
+        elif m == "cvtss2si":
+            e(self.write(ops[0], "SseRound32(c, %s)" % self.f32src(ops[1])))
+        elif m == "cvttsd2si":
+            e(self.write(ops[0], "FTrunc32(%s)" % self.f64src(ops[1])))
+        elif m == "cvtsd2si":
+            e(self.write(ops[0], "SseRound32(c, %s)" % self.f64src(ops[1])))
+        elif m == "cvtss2sd":
+            e("%s.d[0] = (double)%s;" % (self.xr(ops[0]), self.f32src(ops[1])))
+        elif m == "cvtsd2ss":
+            e("%s.f[0] = (float)%s;" % (self.xr(ops[0]), self.f64src(ops[1])))
+        elif m in ("cvtdq2ps", "cvttps2dq", "cvtps2dq"):
+            d = self.xr(ops[0])
+            f = {"cvtdq2ps": "s.f[i] = (float)(int32_t)s.u[i]", "cvttps2dq": "s.u[i] = FTrunc32(s.f[i])",
+                 "cvtps2dq": "s.u[i] = SseRound32(c, s.f[i])"}[m]
+            e("{ %s for (int i = 0; i < 4; ++i) %s; %s = s; }" % (self.load128(ops[1]), f, d))
+        elif m == "movmskps":
+            e(self.write(ops[0], "{X}.u[0] >> 31 | ({X}.u[1] >> 31) << 1 | ({X}.u[2] >> 31) << 2 | ({X}.u[3] >> 31) << 3".replace("{X}", self.xr(ops[1]))))
+        elif m == "movmskpd":
+            e(self.write(ops[0], "(uint32_t)({X}.q[0] >> 63 | ({X}.q[1] >> 63) << 1)".replace("{X}", self.xr(ops[1]))))
+        elif m in ("unpcklpd", "unpckhpd"):
+            d = self.xr(ops[0])
+            if m == "unpcklpd":
+                e("{ %s %s.q[1] = s.q[0]; }" % (self.load128(ops[1]), d))
+            else:
+                e("{ %s %s.q[0] = %s.q[1]; %s.q[1] = s.q[1]; }" % (self.load128(ops[1]), d, d, d))
+        elif m == "pextrw":
+            e(self.write(ops[0], "((uint16_t*)&%s)[%d]" % (self.xr(ops[1]), ops[2].imm & 7)))
+        elif m == "ldmxcsr":
+            e("c->mxcsr = R32(%s);" % self.addr(ops[0]))
+        elif m == "stmxcsr":
+            e("W32(%s, c->mxcsr);" % self.addr(ops[0]))
         else:
             raise Unsupported(m)
 
@@ -446,4 +792,58 @@ class Fn:
             else:
                 self.out.append("%s return;" % self.call_to(prev_end))  # falls into the next function
         self.out.append("}")
-        return "\n".join(self.out)
+        used = set(re.findall(r"goto (L_[0-9a-f]+);", "\n".join(self.out)))
+        return "\n".join(l for l in self.out if not (l.startswith("L_") and l.endswith(":;") and l[:-2] not in used))
+
+
+def main():
+    import argparse
+    import collections
+    ap = argparse.ArgumentParser(description="Translate every discovered function to C.")
+    ap.add_argument("exe")
+    ap.add_argument("functions")
+    ap.add_argument("outdir")
+    ap.add_argument("--per-file", type=int, default=2000)
+    a = ap.parse_args()
+    img = Image(a.exe)
+    starts = sorted(int(l.split()[0], 16) for l in open(a.functions) if l.strip())
+    sset = set(starts)
+    names = {s: "f_%08x" % s for s in starts}
+    os.makedirs(a.outdir, exist_ok=True)
+    missing = collections.Counter()
+    ok, bad, chunk, idx = 0, [], [], 0
+
+    def flush():
+        nonlocal chunk, idx
+        if chunk:
+            with open(os.path.join(a.outdir, "part_%03d.c" % idx), "w") as f:
+                f.write('#include "recomp.h"\n#include "decls.h"\n\n' + "\n\n".join(chunk) + "\n")
+            idx += 1
+            chunk = []
+
+    for s in starts:
+        if len(img.cache) > 200000:
+            img.cache.clear()
+        try:
+            chunk.append(Fn(img, s, sset, names).emit())
+            ok += 1
+        except Unsupported as ex:
+            missing[str(ex).split(" ")[0] if str(ex).startswith("register") is False else str(ex)] += 1
+            bad.append(s)
+            chunk.append("void %s(Ctx* c) { Untranslated(c, 0x%08xu); }" % (names[s], s))
+        if len(chunk) >= a.per_file:
+            flush()
+    flush()
+    with open(os.path.join(a.outdir, "decls.h"), "w") as f:
+        f.write("#pragma once\n" + "".join("void %s(Ctx* c);\n" % names[s] for s in starts))
+    with open(os.path.join(a.outdir, "table.c"), "w") as f:
+        f.write('#include "recomp.h"\n#include "decls.h"\n\nconst GuestFnEntry g_fn_table[] = {\n')
+        f.write("".join("  {0x%08xu, %s},\n" % (s, names[s]) for s in starts))
+        f.write("};\nconst uint32_t g_fn_count = %d;\n" % len(starts))
+    print("translated %d, untranslated %d" % (ok, len(bad)))
+    for k, v in missing.most_common(40):
+        print("  %-12s %d" % (k, v))
+
+
+if __name__ == "__main__":
+    main()

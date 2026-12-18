@@ -24,10 +24,11 @@ typedef struct Ctx {
     uint32_t fs_base;
     Xmm xmm[8];
     uint32_t mxcsr;
-    // x87: registers as 80-bit values (see x87.h), top of stack, status and control words
-    uint8_t st[8][16];
+    // x87: registers held as doubles (the game runs with 53-bit precision, where a double rounds exactly like the x87;
+    // 24-bit precision is applied per operation from the control word), top of stack, status and control words
+    double st[8];
     uint32_t st_top;
-    uint16_t fpu_sw, fpu_cw;
+    uint32_t fpu_sw, fpu_cw;
 } Ctx;
 
 extern uint8_t* g_mem;
@@ -44,7 +45,12 @@ static inline void W64(uint32_t a, uint64_t v) { memcpy(G(a), &v, 8); }
 
 static inline uint32_t Parity(uint32_t v) { return !__builtin_parity(v & 0xff); }
 
+#include "x87.h"
+
 typedef void (*GuestFn)(Ctx*);
+typedef struct { uint32_t va; GuestFn fn; } GuestFnEntry;
+extern const GuestFnEntry g_fn_table[];
+extern const uint32_t g_fn_count;
 // Indirect calls and jumps: the translated function for a guest address (runtime table), or the import thunk.
 void Dispatch(Ctx* c, uint32_t target);
 // A call into code that was not translated: fatal with the address (runtime).
