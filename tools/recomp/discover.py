@@ -92,11 +92,11 @@ call_targets = set()
 CERTAIN = None  # phase 2: the instructions of phase 1 (only those hide a new start)
 
 
-def walk_one(f):
+def walk_one(f, force=False):
     global bad
     if f in funcs or not is_code(f):
         return
-    if f in owner and f not in call_targets and (CERTAIN is None or f in CERTAIN):
+    if not force and f in owner and f not in call_targets and (CERTAIN is None or f in CERTAIN):
         return  # code of another function (a direct call target is always a function of its own)
     blocks = set()
     work = [f]
@@ -105,7 +105,7 @@ def walk_one(f):
         b = work.pop()
         if b in blocks or not is_code(b):
             continue
-        if b != f and b in owner and owner[b] != f and (CERTAIN is None or b in CERTAIN):
+        if not force and b != f and b in owner and owner[b] != f and (CERTAIN is None or b in CERTAIN):
             continue  # shared tail / another function's code
         blocks.add(b)
         va = b
@@ -114,13 +114,14 @@ def walk_one(f):
             if ins is None:
                 bad += 1
                 break
-            owner[va] = f
+            if not force or va not in owner:
+                owner[va] = f
             insns += 1
             m = ins.mnemonic
             nxt = va + ins.size
             ops = ins.operands
             for op in ops:  # push offset fn / mov reg, offset fn: callbacks
-                if op.type == X.X86_OP_IMM and m in ("push", "mov") and is_code(op.imm & 0xffffffff):
+                if op.type == X.X86_OP_IMM and m in ("push", "mov", "and") and is_code(op.imm & 0xffffffff):
                     imm_targets.add(op.imm & 0xffffffff)
             if m == "call":
                 if ops and ops[0].type == X.X86_OP_IMM and is_code(ops[0].imm):
@@ -187,6 +188,18 @@ while True:  # phase-2 functions bring new pointers (push offset ctor in a const
         if t not in CERTAIN and t not in funcs:
             pending.append(t)
             walk_all()
+
+# An address the code stores as a callback (mov [obj+4], offset fn) that discovery took as part of another function
+# (reached by a jump into it): it is called through the pointer, so it gets an entry of its own (its blocks are
+# duplicated).
+forced = 0
+for t in sorted(imm_targets):
+    if t not in funcs and t in owner and is_code(t) and decode(t) is not None:
+        pending.clear()
+        walk_one(t, force=True)
+        forced += 1
+        walk_all()
+print("callback entries inside other functions: %d" % forced)
 
 with open(os.path.join(out, "functions.txt"), "w") as fo:
     for f in sorted(funcs):

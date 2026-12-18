@@ -34,6 +34,16 @@ constexpr DllSlot kApexDlls[] = {
 };
 // LoadLibrary of one of the translated DLLs (by file name, any case, any folder): its base, or 0
 uint32_t LoadTranslatedDll(const std::string& name);
+void GetScreenSize(uint32_t* w, uint32_t* h);
+bool SetEventHandle(uint32_t h);
+// Sound: the platform opens its audio device and pulls the samples (from its own audio thread)
+enum AudioFormat { kAudioS16, kAudioU8, kAudioF32 };
+using AudioPullFn = void (*)(uint8_t* out, int bytes);
+using AudioOpenFn = bool (*)(int rate, int channels, AudioFormat format, AudioPullFn pull);
+using AudioCloseFn = void (*)();
+void SetAudioOutput(AudioOpenFn open, AudioCloseFn close);
+// the game's cursor as the touch layer put it (window pixels of the game)
+void CursorPos(int* x, int* y);
 constexpr uint32_t kThunkBase = 0x7f000000u;
 constexpr uint32_t kThunkSize = 0x00010000u;
 constexpr uint32_t kReturnToHost = 0x7f00fff0u;  // a guest call made by the host returns here

@@ -32,6 +32,10 @@ void SetScreenSize(uint32_t w, uint32_t h) {
     g_width = w;
     g_height = h;
 }
+void GetScreenSize(uint32_t* w, uint32_t* h) {
+    *w = g_width;
+    *h = g_height;
+}
 void PostGuestMessage(uint32_t msg, uint32_t wparam, uint32_t lparam) {
     std::lock_guard<std::mutex> l(g_msg_mutex);
     g_msgs.push_back({kHwnd, msg, wparam, lparam});
@@ -158,8 +162,10 @@ RT_IMPORT(user32, LoadIconA) { return 0x00010050u; }
 RT_IMPORT(user32, LoadBitmapA) { return 0; }
 RT_IMPORT(user32, LoadStringA) { return 0; }
 RT_IMPORT(user32, GetCursorPos) {
-    W32(Arg(c, 0), g_width / 2);
-    W32(Arg(c, 0) + 4, g_height / 2);
+    int x, y;
+    CursorPos(&x, &y);
+    W32(Arg(c, 0), uint32_t(x));
+    W32(Arg(c, 0) + 4, uint32_t(y));
     return 1;
 }
 RT_IMPORT(user32, GetKeyboardState) {
@@ -393,8 +399,6 @@ RT_IMPORT(userenv, GetUserProfileDirectoryA) {
 }
 
 // ---- winmm: timers (audio output goes through the game's own sound library) ----
-RT_IMPORT(winmm, waveOutGetNumDevs) { return 0; }
-RT_IMPORT(winmm, waveInGetNumDevs) { return 0; }
 
 // ---- Steam (common.dll): the GOG build does not need it ----
 RT_IMPORT(common, SteamAPI_Init) { return 1; }  // the GOG build's common.dll reports success

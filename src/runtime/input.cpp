@@ -3,6 +3,7 @@
 //
 // The DirectInput objects are guest-side COM objects whose methods are host functions (no host COM object behind
 // them): IDirectInput8A, and one IDirectInputDevice8A per created device.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -138,13 +139,43 @@ void InjectKey(int hid, bool down) {
     }
 }
 
+namespace {
+int g_cur_x = -1, g_cur_y = -1;
+}
 void InjectMouseMove(int dx, int dy) {
     std::lock_guard<std::mutex> l(g_mutex);
+    if (g_cur_x >= 0) {
+        uint32_t w, h;
+        rt::GetScreenSize(&w, &h);
+        g_cur_x = std::min(int(w) - 1, std::max(0, g_cur_x + dx));
+        g_cur_y = std::min(int(h) - 1, std::max(0, g_cur_y + dy));
+    }
     g_mouse_dx += dx;
     g_mouse_dy += dy;
     if (dx) g_mouse_events.push_back({0, uint32_t(dx)});
     if (dy) g_mouse_events.push_back({4, uint32_t(dy)});
     while (g_mouse_events.size() > 512) g_mouse_events.pop_front();
+}
+
+// A finger in the menus: the game's cursor goes where the finger is. The menus move their cursor by the DirectInput
+// mouse deltas (from the middle of the screen), so the position is followed here and only the difference is sent.
+void InjectMouseAt(float nx, float ny) {
+    uint32_t w, h;
+    rt::GetScreenSize(&w, &h);
+    const int x = std::min(int(w) - 1, std::max(0, int(nx * float(w)))), y = std::min(int(h) - 1, std::max(0, int(ny * float(h))));
+    int dx, dy;
+    {
+        std::lock_guard<std::mutex> l(g_mutex);
+        if (g_cur_x < 0) {
+            g_cur_x = int(w) / 2;
+            g_cur_y = int(h) / 2;
+        }
+        dx = x - g_cur_x;
+        dy = y - g_cur_y;
+        g_cur_x = x;
+        g_cur_y = y;
+    }
+    InjectMouseMove(dx, dy);
 }
 
 void InjectMouseButton(int button, bool down) {
@@ -429,3 +460,13 @@ static ImportReg g_x2("xinput1_3", "#2", XInputGetState);
 static ImportReg g_x3("xinput1_3", "#3", [](Ctx* c) -> uint32_t { return Arg(c, 0) == 0 && g_pad.connected ? 0 : 1167; });
 static ImportReg g_x4("xinput1_3", "#4", XInputGetCapabilities);
 static ImportReg g_x5("xinput1_3", "#5", [](Ctx*) -> uint32_t { return 0; });
+
+namespace rt {
+void CursorPos(int* x, int* y) {
+    uint32_t w, h;
+    GetScreenSize(&w, &h);
+    std::lock_guard<std::mutex> l(g_mutex);
+    *x = native::g_cur_x >= 0 ? native::g_cur_x : int(w) / 2;
+    *y = native::g_cur_y >= 0 ? native::g_cur_y : int(h) / 2;
+}
+}  // namespace rt

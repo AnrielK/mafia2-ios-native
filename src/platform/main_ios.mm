@@ -27,6 +27,7 @@ void InjectKey(int sc, bool down);
 void InjectMouseMove(int dx, int dy);
 void InjectMouseButton(int button, bool down);
 void InjectMouseWheel(int notches);
+void InjectMouseAt(float nx, float ny);
 void SetPad(bool connected, uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, int16_t rx, int16_t ry);
 }
 
@@ -42,7 +43,39 @@ void* GameThread(void*) {
 void MetalLog(const char* s) { rt::Log("%s", s); }
 
 // SDL game controller -> XInput state
+// sound: the runtime's waveOut on an SDL audio device (the runtime pulls the game's blocks from SDL's audio thread)
+SDL_AudioDeviceID g_audio = 0;
+rt::AudioPullFn g_audio_pull = nullptr;
+void AudioCallback(void*, Uint8* out, int len) { g_audio_pull(out, len); }
+bool AudioOpen(int rate, int channels, rt::AudioFormat format, rt::AudioPullFn pull) {
+    if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        rt::Log("audio: %s", SDL_GetError());
+        return false;
+    }
+    if (g_audio) SDL_CloseAudioDevice(g_audio);
+    g_audio_pull = pull;
+    SDL_AudioSpec want = {}, have = {};
+    want.freq = rate;
+    want.channels = Uint8(channels);
+    want.format = format == rt::kAudioF32 ? AUDIO_F32SYS : format == rt::kAudioU8 ? AUDIO_U8 : AUDIO_S16SYS;
+    want.samples = 1024;
+    want.callback = AudioCallback;
+    g_audio = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);  // SDL converts to what the device wants
+    if (!g_audio) {
+        rt::Log("audio: %s", SDL_GetError());
+        return false;
+    }
+    SDL_PauseAudioDevice(g_audio, 0);
+    return true;
+}
+void AudioClose() {
+    if (g_audio) SDL_CloseAudioDevice(g_audio);
+    g_audio = 0;
+}
 SDL_GameController* g_pad = nullptr;
+int g_finger = -1;  // the finger that moves the menu cursor
+float g_finger_x0 = 0, g_finger_y0 = 0;
+uint32_t g_finger_t0 = 0, g_click_up_at = 0;
 void UpdatePad() {
     if (!g_pad) {
         native::SetPad(false, 0, 0, 0, 0, 0, 0, 0);
@@ -104,6 +137,8 @@ int main(int argc, char** argv) {
         rt::Log("SDL_CreateWindow: %s", SDL_GetError());
         return 1;
     }
+    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");  // sound with the ring/silent switch on, like a game
+    rt::SetAudioOutput(AudioOpen, AudioClose);
     D3D9Metal_SetLogSink(MetalLog);
     D3D9Metal_SetView(SDL_Metal_CreateView(win));
     Bridge_SetHostWindow(win);
@@ -129,6 +164,7 @@ int main(int argc, char** argv) {
         pthread_attr_destroy(&attr);
     }
 
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");  // the fingers are handled below
     for (;;) {
         SDL_Event e;
         while (SDL_WaitEventTimeout(&e, 8)) {
@@ -145,6 +181,31 @@ int main(int argc, char** argv) {
                 case SDL_MOUSEBUTTONUP:
                     if (e.button.which != SDL_TOUCH_MOUSEID) native::InjectMouseButton(e.button.button, e.type == SDL_MOUSEBUTTONDOWN);
                     break;
+                // A finger in the menus (the touch controls let only those touches through to SDL): the cursor
+                // follows the finger, lifting a finger that barely moved is a click.
+                case SDL_FINGERDOWN:
+                    if (g_finger < 0) {
+                        g_finger = int(e.tfinger.fingerId);
+                        g_finger_x0 = e.tfinger.x;
+                        g_finger_y0 = e.tfinger.y;
+                        g_finger_t0 = e.tfinger.timestamp;
+                        native::InjectMouseAt(e.tfinger.x, e.tfinger.y);
+                    }
+                    break;
+                case SDL_FINGERMOTION:
+                    if (int(e.tfinger.fingerId) == g_finger) native::InjectMouseAt(e.tfinger.x, e.tfinger.y);
+                    break;
+                case SDL_FINGERUP:
+                    if (int(e.tfinger.fingerId) == g_finger) {
+                        g_finger = -1;
+                        native::InjectMouseAt(e.tfinger.x, e.tfinger.y);
+                        const float mx = e.tfinger.x - g_finger_x0, my = e.tfinger.y - g_finger_y0;
+                        if (mx * mx + my * my < 0.03f * 0.03f && e.tfinger.timestamp - g_finger_t0 < 400) {
+                            native::InjectMouseButton(1, true);
+                            g_click_up_at = SDL_GetTicks() + 60;  // released a few frames later: the game sees the press
+                        }
+                    }
+                    break;
                 case SDL_MOUSEWHEEL: native::InjectMouseWheel(e.wheel.y); break;
                 case SDL_CONTROLLERDEVICEADDED:
                     if (!g_pad) g_pad = SDL_GameControllerOpen(e.cdevice.which);
@@ -159,5 +220,9 @@ int main(int argc, char** argv) {
             }
         }
         UpdatePad();
+        if (g_click_up_at && SDL_GetTicks() >= g_click_up_at) {
+            g_click_up_at = 0;
+            native::InjectMouseButton(1, false);
+        }
     }
 }
