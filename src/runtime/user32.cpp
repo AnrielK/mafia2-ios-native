@@ -435,6 +435,69 @@ RT_IMPORT(common, SteamApps) {
     return obj;
 }
 
+
+// ISteamUserStats (interface version 007): the achievement code calls it without a NULL check (SetAchievement and
+// StoreStats when a chapter ends). Stats read as unset, writes succeed and are dropped.
+RT_IMPORT(common, SteamUserStats) {
+    static uint32_t obj = 0;
+    if (!obj) {
+        auto zero = [](Ctx*) -> uint32_t { return 0; };
+        auto yes = [](Ctx*) -> uint32_t { return 1; };
+        static uint32_t empty = 0;
+        if (!empty) empty = HeapAllocate(4, true);
+        // {name, bytes of arguments, handler}
+        struct M { const char* name; uint32_t args; uint32_t (*fn)(Ctx*); };
+        const M kMethods[] = {
+            {"RequestCurrentStats", 0, yes},
+            {"GetStat(int)", 8, [](Ctx* c) -> uint32_t { if (Arg(c, 1)) W32(Arg(c, 1), 0); return 0; }},
+            {"GetStat(float)", 8, [](Ctx* c) -> uint32_t { if (Arg(c, 1)) W32(Arg(c, 1), 0); return 0; }},
+            {"SetStat(int)", 8, yes},
+            {"SetStat(float)", 8, yes},
+            {"UpdateAvgRateStat", 16, yes},
+            {"GetAchievement", 8, [](Ctx* c) -> uint32_t { if (Arg(c, 1)) W8(Arg(c, 1), 0); return 0; }},
+            {"SetAchievement", 4, [](Ctx* c) -> uint32_t {
+                 std::string n;
+                 for (uint32_t p = Arg(c, 0); p && R8(p) && n.size() < 64; ++p) n += char(R8(p));
+                 Log("Steam: achievement %s", n.c_str());
+                 return 1;
+             }},
+            {"ClearAchievement", 4, yes},
+            {"GetAchievementAndUnlockTime", 12, [](Ctx* c) -> uint32_t {
+                 if (Arg(c, 1)) W8(Arg(c, 1), 0);
+                 if (Arg(c, 2)) W32(Arg(c, 2), 0);
+                 return 0;
+             }},
+            {"StoreStats", 0, yes},
+            {"GetAchievementIcon", 4, zero},
+            {"GetAchievementDisplayAttribute", 8, [](Ctx*) -> uint32_t { return empty; }},
+            {"IndicateAchievementProgress", 12, yes},
+            {"RequestUserStats", 8, zero},
+            {"GetUserStat(int)", 16, zero},
+            {"GetUserStat(float)", 16, zero},
+            {"GetUserAchievement", 16, zero},
+            {"GetUserAchievementAndUnlockTime", 20, zero},
+            {"ResetAllStats", 4, yes},
+            {"FindOrCreateLeaderboard", 12, zero},
+            {"FindLeaderboard", 4, zero},
+            {"GetLeaderboardName", 8, [](Ctx*) -> uint32_t { return empty; }},
+            {"GetLeaderboardEntryCount", 8, zero},
+            {"GetLeaderboardSortMethod", 8, zero},
+            {"GetLeaderboardDisplayType", 8, zero},
+            {"DownloadLeaderboardEntries", 20, zero},
+            {"GetDownloadedLeaderboardEntry", 24, zero},
+            {"UploadLeaderboardScore", 24, zero},
+            {"GetNumberOfCurrentPlayers", 0, zero},
+        };
+        const uint32_t n = sizeof kMethods / sizeof kMethods[0];
+        const uint32_t vt = HeapAllocate(4 * (n + 8), true);
+        for (uint32_t i = 0; i < n; ++i) W32(vt + 4 * i, HostThunk(kMethods[i].name, kMethods[i].fn, kStdcall, kMethods[i].args));
+        for (uint32_t i = n; i < n + 8; ++i) W32(vt + 4 * i, HostThunk("ISteamUserStats::(other)", zero, kStdcall, 0));
+        obj = HeapAllocate(8, true);
+        W32(obj, vt);
+    }
+    return obj;
+}
+
 }  // namespace rt
 
 namespace rt {
