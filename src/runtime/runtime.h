@@ -85,6 +85,7 @@ inline uint32_t Arg(Ctx* c, int n) { return R32(c->r[4] + 4 + 4 * n); }
 // edx:eax results
 inline uint32_t Ret64(Ctx* c, uint64_t v) { c->r[2] = uint32_t(v >> 32); return uint32_t(v); }
 void BindImports();
+void DumpRecentCalls();  // this thread's last indirect calls, into the log
 uint32_t ProcAddress(const std::string& dll, const std::string& name);  // 0 if unknown  // resolves the thunks to the registered handlers
 bool CallImport(Ctx* c, uint32_t target);  // false if target is not a thunk
 // Registers a host function at a new thunk address (callbacks, COM vtables): returns the guest address.

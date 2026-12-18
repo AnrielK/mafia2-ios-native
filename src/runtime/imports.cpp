@@ -208,7 +208,25 @@ extern "C" void RegisterFnTable(const GuestFnEntry* table, uint32_t count) {
     std::sort(t.begin(), t.end(), [](const GuestFnEntry& a, const GuestFnEntry& b) { return a.va < b.va; });
 }
 
+// the last indirect calls of each thread (with esp and ecx), for the crash log
+namespace rt {
+thread_local uint32_t t_recent[32][3];
+thread_local uint32_t t_recent_n = 0;
+void DumpRecentCalls() {
+    for (uint32_t i = 0; i < 32 && i < t_recent_n; ++i) {
+        const uint32_t* e = t_recent[(t_recent_n - 1 - i) & 31];
+        Log("  recent call %2u: %08x (esp %08x, ecx %08x)", i, e[0], e[1], e[2]);
+    }
+}
+}  // namespace rt
+
 extern "C" void Dispatch(Ctx* c, uint32_t target) {
+    {
+        uint32_t* e = rt::t_recent[rt::t_recent_n++ & 31];
+        e[0] = target;
+        e[1] = c->r[4];
+        e[2] = c->r[1];
+    }
     // binary search over the translated functions
     const std::vector<GuestFnEntry>& t = FnTable();
     size_t lo = 0, hi = t.size();
