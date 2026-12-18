@@ -44,33 +44,35 @@ void MetalLog(const char* s) { rt::Log("%s", s); }
 
 // SDL game controller -> XInput state
 // sound: the runtime's waveOut on an SDL audio device (the runtime pulls the game's blocks from SDL's audio thread)
-SDL_AudioDeviceID g_audio = 0;
-rt::AudioPullFn g_audio_pull = nullptr;
-void AudioCallback(void*, Uint8* out, int len) { g_audio_pull(out, len); }
-bool AudioOpen(int rate, int channels, rt::AudioFormat format, rt::AudioPullFn pull) {
+SDL_AudioDeviceID g_audio[2] = {};
+rt::AudioPullFn g_audio_pull[2] = {};
+void AudioCallback(void* slot, Uint8* out, int len) { g_audio_pull[reinterpret_cast<intptr_t>(slot)](out, len); }
+bool AudioOpen(int slot, int rate, int channels, rt::AudioFormat format, rt::AudioPullFn pull) {
     if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
         rt::Log("audio: %s", SDL_GetError());
         return false;
     }
-    if (g_audio) SDL_CloseAudioDevice(g_audio);
-    g_audio_pull = pull;
+    if (g_audio[slot]) SDL_CloseAudioDevice(g_audio[slot]);
+    g_audio_pull[slot] = pull;
     SDL_AudioSpec want = {}, have = {};
     want.freq = rate;
     want.channels = Uint8(channels);
     want.format = format == rt::kAudioF32 ? AUDIO_F32SYS : format == rt::kAudioU8 ? AUDIO_U8 : AUDIO_S16SYS;
     want.samples = 1024;
     want.callback = AudioCallback;
-    g_audio = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);  // SDL converts to what the device wants
-    if (!g_audio) {
+    want.userdata = reinterpret_cast<void*>(intptr_t(slot));
+    g_audio[slot] = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);  // SDL converts to what the device wants
+    if (!g_audio[slot]) {
         rt::Log("audio: %s", SDL_GetError());
         return false;
     }
-    SDL_PauseAudioDevice(g_audio, 0);
+    rt::Log("audio %d: %d Hz %d ch (device %d Hz %d ch)", slot, rate, channels, have.freq, have.channels);
+    SDL_PauseAudioDevice(g_audio[slot], 0);
     return true;
 }
-void AudioClose() {
-    if (g_audio) SDL_CloseAudioDevice(g_audio);
-    g_audio = 0;
+void AudioClose(int slot) {
+    if (g_audio[slot]) SDL_CloseAudioDevice(g_audio[slot]);
+    g_audio[slot] = 0;
 }
 SDL_GameController* g_pad = nullptr;
 int g_finger = -1;  // the finger that moves the menu cursor

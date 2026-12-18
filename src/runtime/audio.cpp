@@ -96,6 +96,7 @@ uint32_t TimerThread(Ctx* c) {
 }  // namespace
 
 AudioOpenFn AudioOutputOpen() { return g_audio_open; }
+AudioCloseFn AudioOutputClose() { return g_audio_close; }
 
 void SetAudioOutput(AudioOpenFn open, AudioCloseFn close) {
     g_audio_open = open;
@@ -150,7 +151,7 @@ RT_IMPORT(winmm, waveOutOpen) {
     g_wo.offset = 0;
     g_wo.queue.clear();
     const AudioFormat f = tag == 3 ? kAudioF32 : bits == 8 ? kAudioU8 : kAudioS16;
-    if (!g_audio_open(int(rate), channels, f, Pull)) {
+    if (!g_audio_open(0, int(rate), channels, f, Pull)) {
         Log("waveOutOpen: the audio device did not open");
         return 1;  // MMSYSERR_ERROR
     }
@@ -167,7 +168,7 @@ RT_IMPORT(winmm, waveOutClose) {
         FinishAll();
         g_wo.open = false;
     }
-    if (g_audio_close) g_audio_close();
+    if (g_audio_close) g_audio_close(0);
     return 0;
 }
 

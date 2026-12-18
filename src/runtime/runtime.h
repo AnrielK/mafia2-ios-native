@@ -39,10 +39,12 @@ bool SetEventHandle(uint32_t h);
 // Sound: the platform opens its audio device and pulls the samples (from its own audio thread)
 enum AudioFormat { kAudioS16, kAudioU8, kAudioF32 };
 using AudioPullFn = void (*)(uint8_t* out, int bytes);
-using AudioOpenFn = bool (*)(int rate, int channels, AudioFormat format, AudioPullFn pull);
-using AudioCloseFn = void (*)();
+// slot 0: the game's sound (waveOut / DirectSound), slot 1: the sound of a movie (Bink); each its own device
+using AudioOpenFn = bool (*)(int slot, int rate, int channels, AudioFormat format, AudioPullFn pull);
+using AudioCloseFn = void (*)(int slot);
 void SetAudioOutput(AudioOpenFn open, AudioCloseFn close);
 AudioOpenFn AudioOutputOpen();  // null: no audio device (the desktop host)
+AudioCloseFn AudioOutputClose();
 // the game's cursor as the touch layer put it (window pixels of the game)
 void CursorPos(int* x, int* y);
 constexpr uint32_t kThunkBase = 0x7f000000u;

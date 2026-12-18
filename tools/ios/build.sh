@@ -61,7 +61,7 @@ run_parallel "$OUT/cmds.txt"
 
 [ -n "$CHECK_ONLY" ] && { echo "compile check done"; exit 0; }
 echo "link"
-$CC $TARGET -o "$OUT/MafiaIINative" "$OUT"/gen/*.o "$OUT"/src/*.o -L"$DEPS/lib" -lSDL2main -lSDL2 -lc++ \
+$CC $TARGET -o "$OUT/MafiaIINative" "$OUT"/gen/*.o "$OUT"/src/*.o -L"$DEPS/lib" -lSDL2main -lSDL2 -lavformat -lavcodec -lavutil -lc++ \
     -framework Metal -framework QuartzCore -framework Foundation -framework CoreFoundation -framework UIKit \
     -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMotion -framework GameController \
     -framework CoreHaptics -framework CoreGraphics -framework CoreBluetooth -framework OpenGLES -framework ImageIO \

@@ -77,7 +77,7 @@ bool StartDevice(const Buffer& b) {
     if (rate == g_dev_rate && ch == g_dev_channels && bits == g_dev_bits && flt == bool(g_dev_float)) return true;
     AudioOpenFn open = AudioOutputOpen();
     if (!open) return false;
-    if (!open(int(rate), ch, flt ? kAudioF32 : bits == 8 ? kAudioU8 : kAudioS16, Pull)) return false;
+    if (!open(0, int(rate), ch, flt ? kAudioF32 : bits == 8 ? kAudioU8 : kAudioS16, Pull)) return false;
     g_dev_rate = rate;
     g_dev_channels = ch;
     g_dev_bits = bits;
