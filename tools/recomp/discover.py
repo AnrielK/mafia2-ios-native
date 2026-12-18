@@ -224,7 +224,11 @@ if not reloc_at:
         for at in range(lo, lo + min(s.Misc_VirtualSize, s.SizeOfRawData) - 3):
             if at % 4:
                 v = u32(at)
-                if v is not None and is_code(v) and v not in funcs and short_stub(v):
+                if v is None or not is_code(v) or v in funcs:
+                    continue
+                # a short stub, or one of a run of pointers (the CRT's per-function tables: exp's handlers ...)
+                near = any(is_code(u32(at + d) or 0) for d in (-4, 4))
+                if short_stub(v) or near:
                     unaligned.add(v)
 
 forced = 0
