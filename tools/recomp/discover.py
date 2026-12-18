@@ -157,10 +157,16 @@ walk_all()
 # Code reached in phase 1 is certain; a phase-2 function can be a misaligned decode of data or of another function,
 # so its instructions do not hide a pointer target (the static initializer table pointed into such a decode).
 CERTAIN = set(owner)
-for t in sorted(data_ptr_targets | imm_targets):
-    if t not in CERTAIN and t not in funcs:
-        pending.append(t)
-        walk_all()
+done_targets = set()
+while True:  # phase-2 functions bring new pointers (push offset ctor in a constructor reached through a vtable)
+    todo = sorted((data_ptr_targets | imm_targets) - done_targets)
+    if not todo:
+        break
+    for t in todo:
+        done_targets.add(t)
+        if t not in CERTAIN and t not in funcs:
+            pending.append(t)
+            walk_all()
 
 with open(os.path.join(out, "functions.txt"), "w") as fo:
     for f in sorted(funcs):

@@ -41,9 +41,9 @@ for f in starts:
         break
     try:
         fn = Fn(img, f, func_set, {f: names[f]})  # other functions go through Dispatch here
-        if not (4 <= len(fn.insns) <= 400):
+        if not (4 <= len(fn.insns) <= 400) and not os.environ.get("VONLY"):
             continue
-        if any(i.mnemonic == "call" or (i.mnemonic == "jmp" and i.operands[0].type != 2 and i.address not in fn.switches)
+        if not os.environ.get("VONLY") and any(i.mnemonic == "call" or (i.mnemonic == "jmp" and i.operands[0].type != 2 and i.address not in fn.switches)
                for i in fn.insns.values()):
             continue  # leaf functions first
         src = fn.emit()

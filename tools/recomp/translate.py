@@ -631,7 +631,7 @@ class Fn:
     def sse(self, ins, m, ops):
         e = self.out.append
         for k_, pr in enumerate(self.CMP_PRED):
-            for suf in ("ps", "ss", "sd"):
+            for suf in ("ps", "ss", "sd", "pd"):
                 if m == "cmp" + pr + suf:
                     m = "cmp" + suf
                     ops = list(ops) + [type("Imm", (), {"imm": k_})()]
@@ -727,6 +727,11 @@ class Fn:
             cmp_ = ["a == b", "a < b", "a <= b", "a != a || b != b", "!(a == b)", "!(a < b)", "!(a <= b)", "a == a && b == b"][imm]
             d = self.xr(ops[0])
             e("{ double a = %s.d[0], b = %s; %s.q[0] = (%s) ? ~0ull : 0; }" % (d, self.f64src(ops[1]), d, cmp_))
+        elif m == "cmppd":
+            imm = ops[2].imm & 7
+            cmp_ = ["a == b", "a < b", "a <= b", "a != a || b != b", "!(a == b)", "!(a < b)", "!(a <= b)", "a == a && b == b"][imm]
+            d = self.xr(ops[0])
+            e("{ %s for (int i = 0; i < 2; ++i) { double a = %s.d[i], b = s.d[i]; %s.q[i] = (%s) ? ~0ull : 0; } }" % (self.load128(ops[1]), d, d, cmp_))
         elif m in ("cmpss", "cmpps"):
             imm = ops[2].imm & 7
             cmp_ = ["a == b", "a < b", "a <= b", "a != a || b != b", "!(a == b)", "!(a < b)", "!(a <= b)", "a == a && b == b"][imm]
@@ -756,6 +761,81 @@ class Fn:
             f = {"cvtdq2ps": "s.f[i] = (float)(int32_t)s.u[i]", "cvttps2dq": "s.u[i] = FTrunc32(s.f[i])",
                  "cvtps2dq": "s.u[i] = SseRound32(c, s.f[i])"}[m]
             e("{ %s for (int i = 0; i < 4; ++i) %s; %s = s; }" % (self.load128(ops[1]), f, d))
+        elif m in ("addpd", "subpd", "mulpd", "divpd"):
+            op_ = {"addpd": "+", "subpd": "-", "mulpd": "*", "divpd": "/"}[m]
+            d = self.xr(ops[0])
+            e("{ %s %s.d[0] = %s.d[0] %s s.d[0]; %s.d[1] = %s.d[1] %s s.d[1]; }" % (self.load128(ops[1]), d, d, op_, d, d, op_))
+        elif m in ("psllq", "psrlq", "psllw", "psrlw", "pslld", "psrld", "psraw", "psrad", "pslldq", "psrldq"):
+            d = self.xr(ops[0])
+            if ops[1].type == X.X86_OP_IMM:
+                k = "%du" % (ops[1].imm & 0xff)
+            else:
+                k = "(uint32_t)(%s)" % ("%s.q[0] > 255 ? 255 : %s.q[0]" % ((self.xr(ops[1]),) * 2) if self.is_x(ops[1]) else "R64(%s) > 255 ? 255 : R64(%s)" % ((self.addr(ops[1]),) * 2))
+            if m in ("pslldq", "psrldq"):
+                sh = "memmove(b + k, b, 16 - k); memset(b, 0, k);" if m == "pslldq" else "memmove(b, b + k, 16 - k); memset(b + 16 - k, 0, k);"
+                e("{ uint32_t k = %s; if (k > 16) k = 16; uint8_t* b = (uint8_t*)&%s; %s }" % (k, d, sh))
+            else:
+                lane = {"q": ("q", 64, "uint64_t", 2), "d": ("u", 32, "uint32_t", 4), "w": (None, 16, "uint16_t", 8)}[m[-1]]
+                fld, bits, ty, cnt = lane
+                arr = "%s.%s" % (d, fld) if fld else "((uint16_t*)&%s)" % d
+                if m.startswith("psra"):
+                    sty = {"uint32_t": "int32_t", "uint16_t": "int16_t"}[ty]
+                    e("{ uint32_t k = %s; if (k > %d) k = %d; for (int i = 0; i < %d; ++i) %s[i] = (%s)((%s)%s[i] >> k); }" % (k, bits - 1, bits - 1, cnt, arr, ty, sty, arr))
+                else:
+                    opx = "<<" if "sll" in m else ">>"
+                    e("{ uint32_t k = %s; for (int i = 0; i < %d; ++i) %s[i] = k >= %d ? 0 : (%s)(%s[i] %s k); }" % (k, cnt, arr, bits, ty, arr, opx))
+        elif m in ("paddd", "psubd", "paddq", "psubq", "paddw", "psubw", "paddb", "psubb"):
+            d = self.xr(ops[0])
+            ty, cnt = {"b": ("uint8_t", 16), "w": ("uint16_t", 8), "d": ("uint32_t", 4), "q": ("uint64_t", 2)}[m[-1]]
+            op_ = "+" if m.startswith("padd") else "-"
+            e("{ %s %s* a = (%s*)&%s; const %s* b = (const %s*)&s; for (int i = 0; i < %d; ++i) a[i] = (%s)(a[i] %s b[i]); }" % (
+                self.load128(ops[1]), ty, ty, d, ty, ty, cnt, ty, op_))
+        elif m in ("pcmpeqd", "pcmpeqb", "pcmpeqw", "pcmpgtd", "pcmpgtw", "pcmpgtb"):
+            d = self.xr(ops[0])
+            ty, sty, cnt = {"b": ("uint8_t", "int8_t", 16), "w": ("uint16_t", "int16_t", 8), "d": ("uint32_t", "int32_t", 4)}[m[-1]]
+            cmp_ = "a[i] == b[i]" if "eq" in m else "(%s)a[i] > (%s)b[i]" % (sty, sty)
+            e("{ %s %s* a = (%s*)&%s; const %s* b = (const %s*)&s; for (int i = 0; i < %d; ++i) a[i] = (%s) ? (%s)~0u : 0; }" % (
+                self.load128(ops[1]), ty, ty, d, ty, ty, cnt, cmp_, ty))
+        elif m in ("pmaxsw", "pminsw"):
+            d = self.xr(ops[0])
+            op_ = ">" if m == "pmaxsw" else "<"
+            e("{ %s int16_t* a = (int16_t*)&%s; const int16_t* b = (const int16_t*)&s; for (int i = 0; i < 8; ++i) if (b[i] %s a[i]) a[i] = b[i]; }" % (
+                self.load128(ops[1]), d, op_))
+        elif m == "pshufd":
+            d = self.xr(ops[0])
+            imm = ops[2].imm & 0xff
+            e("{ %s %s.u[0] = s.u[%d]; %s.u[1] = s.u[%d]; %s.u[2] = s.u[%d]; %s.u[3] = s.u[%d]; }" % (
+                self.load128(ops[1]), d, imm & 3, d, imm >> 2 & 3, d, imm >> 4 & 3, d, imm >> 6 & 3))
+        elif m == "shufpd":
+            d = self.xr(ops[0])
+            imm = ops[2].imm & 3
+            e("{ %s Xmm a = %s; %s.q[0] = a.q[%d]; %s.q[1] = s.q[%d]; }" % (self.load128(ops[1]), d, d, imm & 1, d, imm >> 1))
+        elif m == "pinsrw":
+            v = self.read(ops[1], 4) if ops[1].type == X.X86_OP_REG else "(uint32_t)R16(%s)" % self.addr(ops[1])
+            e("((uint16_t*)&%s)[%d] = (uint16_t)(%s);" % (self.xr(ops[0]), ops[2].imm & 7, v))
+        elif m == "pmovmskb":
+            e(self.write(ops[0], "({ uint32_t v = 0; const uint8_t* b = (const uint8_t*)&%s; for (int i = 0; i < 16; ++i) v |= (uint32_t)(b[i] >> 7) << i; v; })" % self.xr(ops[1])))
+        elif m == "cvtdq2pd":
+            d = self.xr(ops[0])
+            src = "%s.u" % self.xr(ops[1]) if self.is_x(ops[1]) else None
+            if src:
+                e("{ uint32_t a = %s[0], b = %s[1]; %s.d[0] = (double)(int32_t)a; %s.d[1] = (double)(int32_t)b; }" % (src, src, d, d))
+            else:
+                a = self.addr(ops[1])
+                e("{ uint32_t a = R32(%s), b = R32(%s + 4); %s.d[0] = (double)(int32_t)a; %s.d[1] = (double)(int32_t)b; }" % (a, a, d, d))
+        elif m in ("cvtps2pd", "cvtpd2ps"):
+            d = self.xr(ops[0])
+            if m == "cvtps2pd":
+                src = ("%s.f[0]" % self.xr(ops[1]), "%s.f[1]" % self.xr(ops[1])) if self.is_x(ops[1]) else ("RF32(%s)" % self.addr(ops[1]), "RF32(%s + 4)" % self.addr(ops[1]))
+                e("{ float a = %s, b = %s; %s.d[0] = a; %s.d[1] = b; }" % (src[0], src[1], d, d))
+            else:
+                e("{ %s %s.f[0] = (float)s.d[0]; %s.f[1] = (float)s.d[1]; %s.q[1] = 0; }" % (self.load128(ops[1]), d, d, d))
+        elif m in ("sqrtsd",):
+            e("%s.d[0] = sqrt(%s);" % (self.xr(ops[0]), self.f64src(ops[1])))
+        elif m in ("minsd", "maxsd"):
+            d = self.xr(ops[0])
+            op_ = "<" if m == "minsd" else ">"
+            e("{ double a = %s.d[0], b = %s; %s.d[0] = (a %s b) ? a : b; }" % (d, self.f64src(ops[1]), d, op_))
         elif m == "movmskps":
             e(self.write(ops[0], "{X}.u[0] >> 31 | ({X}.u[1] >> 31) << 1 | ({X}.u[2] >> 31) << 2 | ({X}.u[3] >> 31) << 3".replace("{X}", self.xr(ops[1]))))
         elif m == "movmskpd":
