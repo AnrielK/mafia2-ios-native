@@ -333,6 +333,7 @@ using namespace rt;
 
 // DirectSoundCreate8(guid, IDirectSound8**, outer)
 RT_IMPORT(dsound, DirectSoundCreate8) {
+    Log("DirectSound: DirectSoundCreate8");
     if (!AudioOutputOpen()) return DSERR_NODRIVER;
     W32(Arg(c, 1), Device());
     Log("DirectSound: device created");
@@ -345,27 +346,42 @@ RT_IMPORT(dsound, DirectSoundCreate) {
     return DS_OK;
 }
 // DirectSoundEnumerate(callback(guid, description, module, context), context): one device, the default
-RT_IMPORT(dsound, DirectSoundEnumerateA) {
-    if (!AudioOutputOpen()) return DS_OK;
-    static uint32_t strs = 0;
-    if (!strs) {
-        strs = HeapAllocate(64, true);
-        strcpy(Ptr<char>(strs), "Primary Sound Driver");
+// Windows lists the primary driver (no GUID) and then each device with its GUID; libraries count the devices.
+namespace {
+uint32_t EnumStrings(bool wide) {
+    const uint32_t m = HeapAllocate(256, true);
+    const char* s[] = {"Primary Sound Driver", "Speakers (iPhone)", "{0.0.0.00000000}.{6f1d2b60-0000-0000-0000-000000000001}"};
+    const uint32_t at[] = {m, m + 80, m + 160};
+    for (int k = 0; k < 3; ++k)
+        for (int i = 0; s[k][i] && i < 39; ++i) {
+            if (wide) W16(at[k] + 2 * uint32_t(i), uint16_t(s[k][i]));
+            else W8(at[k] + uint32_t(i), uint8_t(s[k][i]));
+        }
+    return m;
+}
+uint32_t DeviceGuid() {
+    static uint32_t g = 0;
+    if (!g) {
+        g = HeapAllocate(16, true);
+        const uint8_t id[16] = {0x6f, 0x1d, 0x2b, 0x60, 0x4d, 0x32, 0x49, 0x4f, 0x53, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01};
+        memcpy(Ptr(g), id, 16);
     }
-    CallGuest(Arg(c, 0), {0, strs, strs + 40, Arg(c, 1)}, kStdcall);
+    return g;
+}
+uint32_t Enumerate(Ctx* c, bool wide) {
+    Log("DirectSound: DirectSoundEnumerate%s", wide ? "W" : "A");
+    if (!AudioOutputOpen()) return DS_OK;
+    static uint32_t sa = 0, sw = 0;
+    uint32_t& m = wide ? sw : sa;
+    if (!m) m = EnumStrings(wide);
+    const uint32_t empty = m + 250;
+    if (CallGuest(Arg(c, 0), {0, m, empty, Arg(c, 1)}, kStdcall))
+        CallGuest(Arg(c, 0), {DeviceGuid(), m + 80, m + 160, Arg(c, 1)}, kStdcall);
     return DS_OK;
 }
-RT_IMPORT(dsound, DirectSoundEnumerateW) {
-    if (!AudioOutputOpen()) return DS_OK;
-    static uint32_t strs = 0;
-    if (!strs) {
-        strs = HeapAllocate(128, true);
-        const char* s = "Primary Sound Driver";
-        for (int i = 0; s[i]; ++i) W16(strs + 2 * uint32_t(i), uint16_t(s[i]));
-    }
-    CallGuest(Arg(c, 0), {0, strs, strs + 100, Arg(c, 1)}, kStdcall);
-    return DS_OK;
-}
+}  // namespace
+RT_IMPORT(dsound, DirectSoundEnumerateA) { return Enumerate(c, false); }
+RT_IMPORT(dsound, DirectSoundEnumerateW) { return Enumerate(c, true); }
 
 // Capture (the microphone): none. The sound library asks for these with the playback functions and gives up on
 // DirectSound when one is missing.
@@ -377,7 +393,10 @@ RT_IMPORT(dsound, DirectSoundCaptureCreate) {
     if (Arg(c, 1)) W32(Arg(c, 1), 0);
     return 0x88780078u;
 }
-RT_IMPORT(dsound, DirectSoundCaptureEnumerateA) { return 0; }
+RT_IMPORT(dsound, DirectSoundCaptureEnumerateA) {
+    Log("DirectSound: DirectSoundCaptureEnumerateA");
+    return 0;
+}
 RT_IMPORT(dsound, DirectSoundCaptureEnumerateW) { return 0; }
 RT_IMPORT(dsound, DirectSoundFullDuplexCreate) { return 0x88780078u; }
 RT_IMPORT(dsound, GetDeviceID) {
