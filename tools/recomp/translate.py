@@ -49,8 +49,26 @@ class Image:
     def insn(self, va):
         if va not in self.cache:
             o = va - self.base
-            self.cache[va] = next(self.md.disasm(bytes(self.mem[o:o + 16]), va, 1), None)
+            i = next(self.md.disasm(bytes(self.mem[o:o + 16]), va, 1), None)
+            if i is not None and (i.mnemonic.startswith("bnd ") or i.mnemonic in ALIASES):
+                i = Renamed(i, ALIASES.get(i.mnemonic, i.mnemonic[4:]))
+            self.cache[va] = i
         return self.cache[va]
+
+
+# Spellings capstone gives that are plain instructions: the MPX prefix on branches (bnd jne = jne), the alias encoding
+# of fstp (DF D8+i)
+ALIASES = {"fstpnce": "fstp"}
+
+
+class Renamed:
+    """A capstone instruction with another mnemonic; everything else is the original's."""
+
+    def __init__(self, ins, mnemonic):
+        self._ins, self.mnemonic = ins, mnemonic
+
+    def __getattr__(self, name):
+        return getattr(self._ins, name)
 
 
 def walk(img, start, func_starts):
@@ -171,6 +189,8 @@ class Fn:
         if name in REG8H:
             i = REG8H.index(name)
             return "c->r[%d] = (c->r[%d] & 0xffff00ffu) | (((uint32_t)(%s) & 0xffu) << 8);" % (i, i, v)
+        if name in SEGMENTS and name != "fs":
+            return "(void)(%s); /* %s: flat, the selectors never change */" % (v, name)
         raise Unsupported("register " + name)
 
     def addr(self, op):
@@ -397,6 +417,8 @@ class Fn:
             e("{ uint32_t s0 = c->r[4]; for (int i = 0; i < 8; ++i) W32(s0 - 4 * (i + 1), i == 4 ? s0 : c->r[i]); c->r[4] = s0 - 32; }")
         elif m in ("popal", "popad"):
             e("{ uint32_t s0 = c->r[4]; for (int i = 0; i < 8; ++i) if (i != 4) c->r[i] = R32(s0 + 28 - 4 * i); c->r[4] = s0 + 32; }")
+        elif m == "enter" and ops[1].imm == 0:  # enter n, 0 = push ebp; mov ebp, esp; sub esp, n
+            e("c->r[4] -= 4; W32(c->r[4], c->r[5]); c->r[5] = c->r[4]; c->r[4] -= %du;" % (ops[0].imm & 0xffff))
         elif m == "leave":
             e("c->r[4] = c->r[5]; c->r[5] = R32(c->r[4]); c->r[4] += 4;")
         elif m == "xchg" and ops[0].size == 4 and X.X86_OP_MEM in (ops[0].type, ops[1].type):
