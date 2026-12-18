@@ -95,6 +95,8 @@ uint32_t TimerThread(Ctx* c) {
 
 }  // namespace
 
+AudioOpenFn AudioOutputOpen() { return g_audio_open; }
+
 void SetAudioOutput(AudioOpenFn open, AudioCloseFn close) {
     g_audio_open = open;
     g_audio_close = close;

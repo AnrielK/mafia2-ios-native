@@ -850,7 +850,9 @@ HRESULT Device::CreateTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMA
     std::lock_guard<std::recursive_mutex> l(mutex_);
     Pool p;
     const FormatInfo* fi = GetFormat(fmt);
-    if (!fi || (fi->block > 1 && !bc_) || fi->null_rt) return CreateFailed(__func__, __LINE__, D3DERR_INVALIDCALL, "%ux%u lv %u usage %#x fmt %d pool %d", w, h, levels, unsigned(usage), int(fmt), int(pool));
+    // FOURCC NULL: a render target without memory (depth-only passes such as shadow maps), only as a render target
+    if (!fi || (fi->block > 1 && !bc_) || (fi->null_rt && !(usage & D3DUSAGE_RENDERTARGET))) return CreateFailed(__func__, __LINE__, D3DERR_INVALIDCALL, "%ux%u lv %u usage %#x fmt %d pool %d", w, h, levels, unsigned(usage), int(fmt), int(pool));
+    if (fi->null_rt) levels = 1;
     if ((usage & D3DUSAGE_RENDERTARGET) && (!fi->renderable || fi->depth)) return CreateFailed(__func__, __LINE__, D3DERR_INVALIDCALL, "%ux%u lv %u usage %#x fmt %d pool %d", w, h, levels, unsigned(usage), int(fmt), int(pool));
     auto st = std::make_shared<TexStorage>(this, D3DRTYPE_TEXTURE, w, h, 1, levels, usage, fmt, pool, D3DMULTISAMPLE_NONE, true);
     if (!st->ok()) return CreateFailed(__func__, __LINE__, D3DERR_OUTOFVIDEOMEMORY, "%ux%u lv %u usage %#x fmt %d pool %d", w, h, levels, unsigned(usage), int(fmt), int(pool));

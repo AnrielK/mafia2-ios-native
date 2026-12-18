@@ -179,7 +179,7 @@ HRESULT Direct3D9::CheckDeviceFormat(UINT a, D3DDEVTYPE t, D3DFORMAT, DWORD usag
     if (!fi) return D3DERR_NOTAVAILABLE;
     const bool bc_ok = mtl_ && mtl_->supportsBCTextureCompression();
     if (fi->block > 1 && !bc_ok) return D3DERR_NOTAVAILABLE;  // the bridge then decodes DXT itself
-    if (fi->null_rt) return (usage & D3DUSAGE_RENDERTARGET) && rt == D3DRTYPE_SURFACE ? D3D_OK : D3DERR_NOTAVAILABLE;
+    if (fi->null_rt) return (usage & D3DUSAGE_RENDERTARGET) && (rt == D3DRTYPE_SURFACE || rt == D3DRTYPE_TEXTURE) ? D3D_OK : D3DERR_NOTAVAILABLE;
     if ((usage & D3DUSAGE_RENDERTARGET) && (!fi->renderable || fi->depth)) return D3DERR_NOTAVAILABLE;
     if ((usage & D3DUSAGE_DEPTHSTENCIL) && !fi->depth) return D3DERR_NOTAVAILABLE;
     if (fi->depth && !(usage & D3DUSAGE_DEPTHSTENCIL) && rt == D3DRTYPE_TEXTURE && !fi->sampled_as_depth &&

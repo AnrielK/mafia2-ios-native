@@ -42,6 +42,7 @@ using AudioPullFn = void (*)(uint8_t* out, int bytes);
 using AudioOpenFn = bool (*)(int rate, int channels, AudioFormat format, AudioPullFn pull);
 using AudioCloseFn = void (*)();
 void SetAudioOutput(AudioOpenFn open, AudioCloseFn close);
+AudioOpenFn AudioOutputOpen();  // null: no audio device (the desktop host)
 // the game's cursor as the touch layer put it (window pixels of the game)
 void CursorPos(int* x, int* y);
 constexpr uint32_t kThunkBase = 0x7f000000u;
