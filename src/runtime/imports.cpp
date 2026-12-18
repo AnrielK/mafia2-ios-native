@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <map>
+#include <set>
 #include <mutex>
 #include <vector>
 
@@ -211,7 +212,19 @@ extern "C" void Dispatch(Ctx* c, uint32_t target) {
         }
     }
     if (lo < t.size() && t[lo].va == target) {
+        const uint32_t esp = c->r[4];
         t[lo].fn(c);
+        // a call returns with esp above the return address (ret / ret n): lower means the callee lost stack
+        // (a translation or calling convention error); logged once per function
+        if (c->r[4] < esp + 4 && R32(esp) != rt::kReturnToHost) {
+            static std::mutex m;
+            static std::set<uint32_t> seen;
+            std::lock_guard<std::mutex> l(m);
+            if (seen.insert(target).second) {
+                rt::Log("stack: %08x returned to %08x with esp %08x, %d bytes below the call's (thread %x)", target,
+                        R32(esp), c->r[4], int(esp + 4 - c->r[4]), rt::CurrentThreadId());
+            }
+        }
         return;
     }
     if (rt::CallImport(c, target)) return;
