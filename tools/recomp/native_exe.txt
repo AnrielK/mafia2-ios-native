@@ -7,5 +7,5 @@
 00e729a0 N_strncpy
 00e731c0 N_allmul
 00e7b1db N_security_check_cookie
-0180f950 N_RefInc
-0180f940 N_RefDec
+0180f950 N_AtomicDecOld
+0180f940 N_AtomicIncOld

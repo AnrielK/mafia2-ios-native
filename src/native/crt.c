@@ -58,13 +58,14 @@ void N_security_check_cookie(Ctx* c) {
     c->r[4] += 4;
 }
 
-// The engine's reference counting: InterlockedIncrement / InterlockedDecrement through kernel32, then +1 / -1 on the
-// result. The atomics run here instead of a trip through the import thunk.
-void N_RefInc(Ctx* c) {
+// The engine's atomic counters. 0180f940: InterlockedIncrement(p) - 1, 0180f950: InterlockedDecrement(p) + 1, i.e. both
+// return the value before the change (the job queues test it). The atomics run here instead of a trip through the
+// kernel32 import thunks.
+void N_AtomicIncOld(Ctx* c) {
     uint32_t* p = (uint32_t*)G(ARG(0));
-    RetCdecl(c, __atomic_add_fetch(p, 1u, __ATOMIC_SEQ_CST) + 1u);
+    RetCdecl(c, __atomic_fetch_add(p, 1u, __ATOMIC_SEQ_CST));
 }
-void N_RefDec(Ctx* c) {
+void N_AtomicDecOld(Ctx* c) {
     uint32_t* p = (uint32_t*)G(ARG(0));
-    RetCdecl(c, __atomic_sub_fetch(p, 1u, __ATOMIC_SEQ_CST) - 1u);
+    RetCdecl(c, __atomic_fetch_sub(p, 1u, __ATOMIC_SEQ_CST));
 }
