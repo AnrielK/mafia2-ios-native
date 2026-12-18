@@ -25,7 +25,7 @@
 
 namespace native {
 void Log(const char* fmt, ...);
-void InjectKey(SDL_Scancode sc, bool down);
+void InjectKey(int sc, bool down);  // sc: an SDL scancode (USB HID usage)
 void InjectMouseMove(int dx, int dy);
 void InjectMouseButton(int button, bool down);
 void InjectMouseWheel(int notches);

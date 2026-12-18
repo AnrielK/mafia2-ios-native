@@ -22,6 +22,10 @@ constexpr uint32_t kThunkBase = 0x7f000000u;
 constexpr uint32_t kThunkSize = 0x00010000u;
 constexpr uint32_t kReturnToHost = 0x7f00fff0u;  // a guest call made by the host returns here
 
+// Runs the game on the calling thread (give it a large stack): game_dir holds pc/mafia2.exe and the data,
+// user_dir the saves, settings and logs.
+void RunGame(const std::string& game_dir, const std::string& user_dir);
+
 // ---- log ----
 void Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 [[noreturn]] void Fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));

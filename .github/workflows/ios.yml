@@ -1,0 +1,143 @@
+# iOS build of the recompiled game.
+#
+# On push: a compile check of everything that is not game code (runtime, Direct3D bridge, Metal, platform).
+# Run manually (Actions > iOS build > Run workflow) for the IPA. That needs your own mafia2.exe (GOG, Mafia II 2010)
+# as an asset of a release tagged or named "game-files" in this private repository. The game code is generated on
+# Linux (tools/recomp: function discovery, then translation to C; cached by the exe's hash and the tools), compiled
+# on macOS, and the IPA goes to a draft release named "builds".
+name: iOS build
+
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'third_party/**', 'tools/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  SDL_TAG: release-2.30.11
+
+jobs:
+  check:
+    name: Compile check (no game code)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: SDL2 for iOS (cached)
+        id: sdl
+        uses: actions/cache@v4
+        with:
+          path: build/ios/deps
+          key: ios-deps-${{ env.SDL_TAG }}-${{ hashFiles('tools/ios/build-deps.sh') }}
+      - if: steps.sdl.outputs.cache-hit != 'true'
+        run: sh tools/ios/build-deps.sh
+      - name: Compile
+        run: CHECK_ONLY=1 sh tools/ios/build.sh
+
+  game-code:
+    name: Game code (discovery + translation)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # draft releases are visible only with write access
+      actions: write   # caches
+    outputs:
+      key: ${{ steps.keys.outputs.gen }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: mafia2.exe from the game-files release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/game"
+          rel=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.tag_name == "game-files" or .name == "game-files")][0].id')
+          [ -n "$rel" ] && [ "$rel" != null ] || { echo "no release tagged or named game-files"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/releases/$rel/assets?per_page=100" --jq '.[] | "\(.id) \(.name)"' |
+          while read -r id name; do
+            echo "downloading $name"
+            gh api "repos/$GITHUB_REPOSITORY/releases/assets/$id" -H "Accept: application/octet-stream" > "$RUNNER_TEMP/game/$name"
+          done
+          cd "$RUNNER_TEMP/game"
+          for z in *.zip; do [ -f "$z" ] && unzip -q -o "$z" && rm "$z"; done
+          exe=$(find . -iname mafia2.exe | head -1)
+          [ -n "$exe" ] || { echo "mafia2.exe is not in the game-files release"; exit 1; }
+          echo "EXE=$RUNNER_TEMP/game/$exe" >> "$GITHUB_ENV"
+          sha256sum "$exe"
+          echo "EXE_HASH=$(sha256sum "$exe" | cut -c1-16)" >> "$GITHUB_ENV"
+      - name: Cache key
+        id: keys
+        run: echo "gen=gen-$EXE_HASH-${{ hashFiles('tools/recomp/**') }}" >> "$GITHUB_OUTPUT"
+      - name: Generated code (cached)
+        id: gen
+        uses: actions/cache/restore@v4
+        with:
+          path: build/gen
+          key: ${{ steps.keys.outputs.gen }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - uses: actions/setup-python@v5
+        if: steps.gen.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+      - name: Discover and translate
+        if: steps.gen.outputs.cache-hit != 'true'
+        run: |
+          pip install -q capstone pefile
+          mkdir -p build/discover build/gen
+          python3 tools/recomp/discover.py "$EXE" build/discover
+          python3 tools/recomp/translate.py "$EXE" build/discover/functions.txt build/gen | tee build/translate.log | head -20
+          du -sh build/gen
+      - name: Save generated code
+        if: steps.gen.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/gen
+          key: ${{ steps.keys.outputs.gen }}
+          enableCrossOsArchive: true
+
+  ios:
+    name: iOS IPA
+    needs: [check, game-code]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generated code
+        uses: actions/cache/restore@v4
+        with:
+          path: build/gen
+          key: ${{ needs.game-code.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - name: SDL2 for iOS (cached)
+        id: sdl
+        uses: actions/cache@v4
+        with:
+          path: build/ios/deps
+          key: ios-deps-${{ env.SDL_TAG }}-${{ hashFiles('tools/ios/build-deps.sh') }}
+      - if: steps.sdl.outputs.cache-hit != 'true'
+        run: sh tools/ios/build-deps.sh
+      - name: Compiled game code (cached)
+        id: obj
+        uses: actions/cache/restore@v4
+        with:
+          path: build/ios/obj/gen
+          key: ios-obj-${{ needs.game-code.outputs.key }}-${{ hashFiles('src/recomp/**', 'tools/ios/build.sh') }}
+      - name: Build
+        run: brew install ldid >/dev/null 2>&1 || true; GEN=$PWD/build/gen sh tools/ios/build.sh
+      - name: Save compiled game code
+        if: always() && steps.obj.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ios/obj/gen
+          key: ios-obj-${{ needs.game-code.outputs.key }}-${{ hashFiles('src/recomp/**', 'tools/ios/build.sh') }}
+      - name: Publish to the builds draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh tools/ci/publish.sh build/ios/MafiaIINative.ipa

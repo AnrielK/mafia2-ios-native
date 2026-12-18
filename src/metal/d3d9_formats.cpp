@@ -196,3 +196,10 @@ void ConvertRows(const FormatInfo& fi, const uint8_t* src, uint32_t sp, uint8_t*
 }
 
 }  // namespace d3d9mtl
+
+extern "C" uint32_t D3D9Metal_LockedBytes(D3DFORMAT fmt, uint32_t w, uint32_t h, uint32_t pitch) {
+    const d3d9mtl::FormatInfo* fi = d3d9mtl::GetFormat(fmt);
+    if (!fi) return pitch * h;
+    const uint32_t rows = d3d9mtl::RowCount(*fi, h), row = d3d9mtl::RowPitch(*fi, w);
+    return rows ? pitch * (rows - 1) + (row < pitch ? row : pitch) : 0;
+}
