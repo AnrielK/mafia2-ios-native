@@ -65,7 +65,11 @@ def walk(img, start, func_starts):
                 break
             ins = img.insn(va)
             if ins is None:
-                raise Unsupported("undecodable at %08x" % va)
+                if va == start:
+                    raise Unsupported("undecodable at %08x" % va)
+                # a branch into garbage (a jump table entry or a branch the compiler never takes): that path goes
+                # through Dispatch and reports itself only if it is ever taken; the rest of the function is fine
+                break
             insns[va] = ins
             m, ops, nxt = ins.mnemonic, ins.operands, va + ins.size
             if m == "jmp":
@@ -1123,6 +1127,7 @@ def main():
             chunk.append(Fn(img, s, sset, names).emit())
             ok += 1
         except Unsupported as ex:
+            if os.environ.get("RECOMP_WHY"): print("  %08x: %s" % (s, ex))
             missing[str(ex).split(" ")[0] if str(ex).startswith("register") is False else str(ex)] += 1
             bad.append(s)
             chunk.append("void %s(Ctx* c) { Untranslated(c, 0x%08xu); }" % (names[s], s))
