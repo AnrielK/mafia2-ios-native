@@ -45,6 +45,7 @@ uint32_t Forward(Ctx* c, const char* dll, const char* name, int nargs) {
     }
     uint32_t a[5] = {};
     for (int i = 0; i < nargs && i < 5; ++i) a[i] = Arg(c, i);
+    Log("PhysX: %s!%s(%08x, %08x, %08x, %08x, %08x)", dll, name, a[0], a[1], a[2], a[3], a[4]);
     switch (nargs) {
         case 0: return CallGuest(fn, {}, kCdecl);
         case 1: return CallGuest(fn, {a[0]}, kCdecl);
@@ -89,6 +90,13 @@ uint32_t OutputStream() {
 
 void SetPhysXDir(const std::string& dir) { g_dll_dir = dir; }
 
+// RT_PHYSX_TEST=1 on the desktop host: the PhysX start-up without the game
+void PhysXSelfTest() {
+    if (!LoadCore()) return;
+    const uint32_t ok = CallGuest(DllExport("nxcooking", "NxInitCooking"), {0, OutputStream()}, kCdecl);
+    Log("selftest: NxInitCooking -> %u", ok & 0xff);
+}
+
 // NxCreatePhysicsSDK(version, allocator, outputStream, desc, errorCode*)
 RT_IMPORT(physxloader, NxCreatePhysicsSDK) {
     static uint32_t scratch = 0;
@@ -103,7 +111,11 @@ RT_IMPORT(physxloader, NxCreatePhysicsSDK) {
 RT_IMPORT(physxloader, NxGetPhysicsSDK) { return Forward(c, "physxcore", "NpGetPhysicsSDK", 0); }
 RT_IMPORT(physxloader, NxGetFoundationSDK) { return Forward(c, "physxcore", "NpGetFoundationSDK", 0); }
 RT_IMPORT(physxloader, NxGetUtilLib) { return Forward(c, "physxcore", "NpGetUtilLib", 0); }
-RT_IMPORT(physxloader, NxGetCookingLib) { return Forward(c, "nxcooking", "NxGetCookingInterface", 1); }
+RT_IMPORT(physxloader, NxGetCookingLib) {
+    const uint32_t r = Forward(c, "nxcooking", "NxGetCookingInterface", 1);
+    Log("PhysX: cooking interface %08x, vtable %08x", r, r ? R32(r) : 0);
+    return r;
+}
 
 RT_IMPORT(apex_release, NxCreateApexSDK) {
     Log("APEX: NxCreateApexSDK -> not available");

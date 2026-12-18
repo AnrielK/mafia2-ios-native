@@ -3,6 +3,8 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <cstdlib>
+
 #include "runtime.h"
 
 namespace rt {
@@ -17,6 +19,14 @@ void OnFault(int sig, siginfo_t* si, void*) {
             c ? c->r[4] : 0);
     } else {
         Log("signal %d: host address %p, thread %x", sig, si->si_addr, CurrentThreadId());
+    }
+    if (c) {
+        Log("  eax %08x ecx %08x edx %08x ebx %08x esp %08x ebp %08x esi %08x edi %08x", c->r[0], c->r[1], c->r[2],
+            c->r[3], c->r[4], c->r[5], c->r[6], c->r[7]);
+        for (uint32_t i = 0; i < 16 && c->r[4] && c->r[4] < 0xfffffff0u; i += 4) {
+            const uint32_t a = c->r[4] + 4 * i;
+            Log("  [esp+%02x] %08x %08x %08x %08x", 4 * i, R32(a), R32(a + 4), R32(a + 8), R32(a + 12));
+        }
     }
     void* frames[48];
     const int n = backtrace(frames, 48);
@@ -53,6 +63,11 @@ void RunGame(const std::string& game_dir, const std::string& user_dir) {
     }
     BindImports();
     InitMainThread();
+    if (getenv("RT_PHYSX_TEST")) {
+        void PhysXSelfTest();
+        PhysXSelfTest();
+        return;
+    }
     Log("calling the entry point %08x", img.entry);
     const uint32_t r = CallGuest(img.entry, {});
     Log("entry point returned %u", r);

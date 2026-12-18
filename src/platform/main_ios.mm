@@ -85,6 +85,8 @@ int main(int argc, char** argv) {
     freopen((std::string(docs.UTF8String) + "/stderr.log").c_str(), "w", stderr);
     setvbuf(stderr, nullptr, _IOLBF, 0);
     rt::SetLogFile(std::string(docs.UTF8String) + "/mafia2-native.log");
+    struct stat tst;
+    if (stat((g_user + "/trace").c_str(), &tst) == 0) setenv("RT_TRACE", "1", 1);  // a file named trace: log every import call
     rt::Log("Mafia II native (recompiled), game folder %s", g_game.c_str());
     rt::SetPhysXDir(std::string(NSBundle.mainBundle.bundlePath.UTF8String) + "/physx");
 
