@@ -57,6 +57,9 @@ void RunGame(const std::string& game_dir, const std::string& user_dir);
 
 // ---- log ----
 void Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+// Sampling profiler of the guest threads (profiler.cpp): each guest thread registers itself while it runs.
+void ProfilerRegisterThread();
+void ProfilerUnregisterThread();
 [[noreturn]] void Fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void SetLogFile(const std::string& path);
 

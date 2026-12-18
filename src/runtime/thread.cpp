@@ -70,11 +70,13 @@ void* ThreadMain(void* p) {
     t_ctx = c;
     t_tid = s.tid;
     uint32_t code;
+    ProfilerRegisterThread();
     try {
         code = CallGuest(s.start, {s.param});
     } catch (const GuestThreadExit& e) {
         code = e.code;
     }
+    ProfilerUnregisterThread();
     Log("thread %x: exited with %u", s.tid, code);
     if (g_exit_hook) g_exit_hook(s.tid, code);
     return nullptr;

@@ -40,6 +40,11 @@ for src in "$GEN"/*.c; do
         echo "$CC $TARGET -O2 -w -fno-strict-aliasing -fno-stack-protector -fexceptions -I$GEN $INC -c $src -o $obj"
     fi
 done > "$OUT/gen_cmds.txt"
+# the hand-written native replacements (src/native) go with the game code: they call the translations' slow paths
+for src in src/native/*.c; do
+    obj=$OUT/gen/native_$(basename "$src" .c).o
+    echo "$CC $TARGET -O2 -w -fno-strict-aliasing -fno-stack-protector -I$GEN -Isrc/native $INC -c $src -o $obj"
+done >> "$OUT/gen_cmds.txt"
 echo "  $(wc -l < "$OUT/gen_cmds.txt") files to compile"
 run_parallel "$OUT/gen_cmds.txt"
 fi

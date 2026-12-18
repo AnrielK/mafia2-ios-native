@@ -1074,7 +1074,7 @@ class Fn:
             code[va] = text.split("\n")
 
     def emit(self):
-        name = self.names[self.start]
+        name = getattr(self, "own_name", None) or self.names[self.start]
         self.need_indirect = False
         order = sorted(self.insns)
         code = {}
@@ -1157,7 +1157,7 @@ class Fn:
 _REGS = ["c->r[%d]" % i for i in range(8)]
 _FLAGS = ["c->cf", "c->zf", "c->sf", "c->of", "c->pf", "c->af"]
 _LOCAL = {**{"c->r[%d]" % i: "g%d" % i for i in range(8)}, **{f: "F" + f[3:] for f in _FLAGS}}
-_SYNC_CALL = re.compile(r"\b(Dispatch|Cpuid|Interrupt|Untranslated|FCompareFlags|f_[0-9a-f]{8}(?:_body)?)\(c\b")
+_SYNC_CALL = re.compile(r"\b(Dispatch|Cpuid|Interrupt|Untranslated|FCompareFlags|f_[0-9a-f]{8}(?:_body|_x86)?|N_\w+)\(c\b")
 _STATE = re.compile(r"c->r\[[0-7]\]|c->(?:cf|zf|sf|of|pf|af)\b")
 _SPILL = "".join("%s = %s, " % (k, v) for k, v in _LOCAL.items())
 _RELOAD = "".join(", %s = %s" % (v, k) for k, v in _LOCAL.items())
@@ -1230,11 +1230,21 @@ def main():
     ap.add_argument("--per-file", type=int, default=2000)
     ap.add_argument("--module", default="exe", help="name of this image's function table")
     ap.add_argument("--base", type=lambda v: int(v, 0), default=None, help="load address of a DLL")
+    ap.add_argument("--native", default=None, help="file of 'address N_name' lines: functions replaced by hand-written "
+                    "native code (src/native); the translation stays as f_<address>_x86 for their slow paths")
     a = ap.parse_args()
     img = Image(a.exe, a.base)
     starts = sorted(int(l.split()[0], 16) for l in open(a.functions) if l.strip())
     sset = set(starts)
     names = {s: "f_%08x" % s for s in starts}
+    native = {}
+    if a.native and os.path.exists(a.native):
+        for l in open(a.native):
+            l = l.split("#")[0].split()
+            if len(l) >= 2 and int(l[0], 16) in sset:
+                native[int(l[0], 16)] = l[1]
+        names.update(native)
+        print("native: %d functions" % len(native))
     # The CRT's _setjmp3 writes its "VC20" cookie into the jump buffer: the functions holding that constant are setjmp,
     # and their callers resume after the call when longjmp comes back (Lua's error handling).
     import bisect
@@ -1267,18 +1277,22 @@ def main():
         if len(img.cache) > 200000:
             img.cache.clear()
         try:
-            chunk.append(Fn(img, s, sset, names).emit())
+            fn = Fn(img, s, sset, names)
+            if s in native:
+                fn.own_name = "f_%08x_x86" % s
+            chunk.append(fn.emit())
             ok += 1
         except Unsupported as ex:
             if os.environ.get("RECOMP_WHY"): print("  %08x: %s" % (s, ex))
             missing[str(ex).split(" ")[0] if str(ex).startswith("register") is False else str(ex)] += 1
             bad.append(s)
-            chunk.append("void %s(Ctx* c) { Untranslated(c, 0x%08xu); }" % (names[s], s))
+            chunk.append("void %s(Ctx* c) { Untranslated(c, 0x%08xu); }" % ("f_%08x_x86" % s if s in native else names[s], s))
         if len(chunk) >= a.per_file:
             flush()
     flush()
     with open(os.path.join(a.outdir, "%s_decls.h" % a.module), "w") as f:
-        f.write("#pragma once\n" + "".join("void %s(Ctx* c);\n" % names[s] for s in starts))
+        f.write("#pragma once\n" + "".join("void %s(Ctx* c);\n" % names[s] for s in starts)
+                + "".join("void f_%08x_x86(Ctx* c);\n" % s for s in sorted(native)))
     with open(os.path.join(a.outdir, "%s_table.c" % a.module), "w") as f:
         f.write('#include "recomp.h"\n#include "%s_decls.h"\n\nstatic const GuestFnEntry kTable[] = {\n' % a.module)
         f.write("".join("  {0x%08xu, %s},\n" % (s, names[s]) for s in starts))

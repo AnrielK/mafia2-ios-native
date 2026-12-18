@@ -1,0 +1,11 @@
+# mafia2.exe functions replaced by hand-written native code (src/native/*.c): address, native function
+00e73200 N_memcpy
+00e72ba0 N_memset
+00e72598 N_memcpy_s
+00e7e9c0 N_strlen
+00e72ae0 N_strchr
+00e729a0 N_strncpy
+00e731c0 N_allmul
+00e7b1db N_security_check_cookie
+0180f950 N_RefInc
+0180f940 N_RefDec

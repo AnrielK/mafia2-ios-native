@@ -58,7 +58,7 @@ python3 tools/recomp/discover.py "$EXE" build/discover/exe &
 python3 tools/recomp/discover.py "$CORE" build/discover/physxcore $CORE_BASE &
 python3 tools/recomp/discover.py "$COOK" build/discover/nxcooking $COOK_BASE &
 wait
-python3 tools/recomp/translate.py "$EXE" build/discover/exe/functions.txt build/gen --module exe | head -12 &
+python3 tools/recomp/translate.py "$EXE" build/discover/exe/functions.txt build/gen --module exe --native tools/recomp/native_exe.txt | head -12 &
 python3 tools/recomp/translate.py "$CORE" build/discover/physxcore/functions.txt build/gen --module physxcore --base $CORE_BASE | head -6 &
 python3 tools/recomp/translate.py "$COOK" build/discover/nxcooking/functions.txt build/gen --module nxcooking --base $COOK_BASE | head -6 &
 wait
