@@ -691,6 +691,15 @@ class Fn:
     def is_x(self, op):
         return op.type == X.X86_OP_REG and self.regname(op.reg).startswith("xmm")
 
+    def is_mm(self, op):
+        return op.type == X.X86_OP_REG and re.match(r"mm[0-7]$", self.regname(op.reg)) is not None
+
+    def mm(self, op):
+        return "c->mm[%s]" % self.regname(op.reg)[2]
+
+    def mm_src(self, op):  # a 64-bit MMX operand: register or memory
+        return self.mm(op) if self.is_mm(op) else "R64(%s)" % self.addr(op)
+
     def f32src(self, op):
         return "%s.f[0]" % self.xr(op) if self.is_x(op) else "RF32(%s)" % self.addr(op)
 
@@ -763,6 +772,23 @@ class Fn:
                 e("{ Xmm* d = &%s; d->q[0] = R64(%s); d->q[1] = 0; }" % (self.xr(ops[0]), self.addr(ops[1])))
             else:
                 e("W64(%s, %s.q[0]);" % (self.addr(ops[0]), self.xr(ops[1])))
+        elif m in ("movd", "movq") and (self.is_mm(ops[0]) or self.is_mm(ops[1])):  # MMX
+            if self.is_mm(ops[0]):
+                v = self.read(ops[1], 4) if m == "movd" else self.mm_src(ops[1])
+                e("%s = (uint64_t)(%s);" % (self.mm(ops[0]), v))
+            elif m == "movd":
+                e(self.write(ops[0], "(uint32_t)%s" % self.mm(ops[1]), 4))
+            else:
+                e("W64(%s, %s);" % (self.addr(ops[0]), self.mm(ops[1])))
+        elif m in ("cvttps2pi", "cvtps2pi"):  # two floats -> two int32 in an MMX register
+            src = "%s.f[0], %s.f[1]" % (self.xr(ops[1]), self.xr(ops[1])) if self.is_x(ops[1]) else \
+                "RF32(%s), RF32(%s + 4)" % (self.addr(ops[1]), self.addr(ops[1]))
+            conv = "FTrunc32" if m == "cvttps2pi" else "(uint32_t)(int32_t)lrintf"
+            e("{ float f[2] = {%s}; %s = (uint64_t)%s(f[0]) | ((uint64_t)%s(f[1]) << 32); }" % (src, self.mm(ops[0]), conv, conv))
+        elif m == "packssdw" and self.is_mm(ops[0]):
+            e("{ uint64_t a = %s, b = %s; int32_t v[4] = {(int32_t)a, (int32_t)(a >> 32), (int32_t)b, (int32_t)(b >> 32)}; uint64_t r = 0;"
+              " for (int i = 0; i < 4; ++i) { int32_t x = v[i] > 32767 ? 32767 : v[i] < -32768 ? -32768 : v[i]; r |= (uint64_t)(uint16_t)x << (16 * i); }"
+              " %s = r; }" % (self.mm(ops[0]), self.mm_src(ops[1]), self.mm(ops[0])))
         elif m in ("movd", "movq"):
             if self.is_x(ops[0]):
                 if m == "movd":
