@@ -395,6 +395,11 @@ RT_IMPORT(kernel32, CreateThread) {
     Log("CreateThread: %08x(%08x) -> thread %x", start, param, t->tid);
     return h;
 }
+RT_IMPORT(kernel32, ResumeThread) { return 0; }  // threads start running (CREATE_SUSPENDED is not honoured)
+RT_IMPORT(kernel32, TerminateThread) {
+    Log("TerminateThread(%08x): ignored", Arg(c, 0));
+    return 1;
+}
 RT_IMPORT(kernel32, ExitThread) { throw GuestThreadExit{Arg(c, 0)}; }
 RT_IMPORT(kernel32, GetCurrentThread) { return kPseudoThread; }
 RT_IMPORT(kernel32, GetCurrentThreadId) { return CurrentThreadId(); }

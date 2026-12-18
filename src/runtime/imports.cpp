@@ -131,7 +131,7 @@ uint32_t ProcAddress(const std::string& dll, const std::string& name) {
         {"kernel32!FlsAlloc", 4}, {"kernel32!FlsFree", 4}, {"kernel32!FlsGetValue", 4},
         {"kernel32!FlsSetValue", 8}, {"kernel32!EncodePointer", 4}, {"kernel32!DecodePointer", 4},
         {"kernel32!InitializeCriticalSectionEx", 12}, {"kernel32!IsProcessorFeaturePresent", 4},
-        {"kernel32!GetFileAttributesExA", 12}, {"userenv!GetUserProfileDirectoryA", 12},
+        {"kernel32!GetFileAttributesExA", 12}, {"kernel32!InitializeCriticalSectionAndSpinCount", 8}, {"userenv!GetUserProfileDirectoryA", 12},
     };
     static std::map<std::string, uint32_t> cache;
     const std::string key = dll + "!" + name;

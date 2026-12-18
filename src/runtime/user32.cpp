@@ -287,6 +287,10 @@ RT_IMPORT(oleaut32, SysFreeString) {
     return 0;
 }
 
+// by ordinal in the exe: 2 SysAllocString, 6 SysFreeString
+static ImportReg g_oa2("oleaut32", "#2", Imp_oleaut32_SysAllocString);
+static ImportReg g_oa6("oleaut32", "#6", Imp_oleaut32_SysFreeString);
+
 // ---- version ----
 RT_IMPORT(version, GetFileVersionInfoSizeA) { return 0; }
 RT_IMPORT(version, GetFileVersionInfoA) { return 0; }

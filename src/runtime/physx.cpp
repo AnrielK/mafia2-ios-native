@@ -140,9 +140,34 @@ RT_IMPORT(cudart32_30_9, cudaMallocHost) { return CudaFail(c); }
 RT_IMPORT(wsock32, WSAStartup) { return 10091; }  // WSASYSNOTREADY
 RT_IMPORT(wsock32, WSAGetLastError) { return 10091; }
 RT_IMPORT(wsock32, socket) { return 0xffffffffu; }
+RT_IMPORT(wsock32, connect) { return 0xffffffffu; }
+RT_IMPORT(wsock32, send) { return 0xffffffffu; }
+RT_IMPORT(wsock32, recv) { return 0xffffffffu; }
+RT_IMPORT(wsock32, closesocket) { return 0; }
+RT_IMPORT(wsock32, ioctlsocket) { return 0xffffffffu; }
 RT_IMPORT(wsock32, htons) { return ((Arg(c, 0) & 0xff) << 8) | ((Arg(c, 0) >> 8) & 0xff); }
 RT_IMPORT(wsock32, inet_addr) { return 0xffffffffu; }
 RT_IMPORT(wsock32, gethostbyname) { return 0; }
 RT_IMPORT(wsock32, gethostbyaddr) { return 0; }
+// Imported by ordinal in some builds of the DLLs
+namespace {
+uint32_t SockFail(Ctx*) { return 0xffffffffu; }  // SOCKET_ERROR / INVALID_SOCKET
+uint32_t SockZero(Ctx*) { return 0; }
+uint32_t SockStartup(Ctx*) { return 10091; }
+uint32_t SockErr(Ctx*) { return 10091; }
+uint32_t SockHtons(Ctx* c) { return ((Arg(c, 0) & 0xff) << 8) | ((Arg(c, 0) >> 8) & 0xff); }
+ImportReg g_ws3("wsock32", "#3", SockZero);      // closesocket
+ImportReg g_ws4("wsock32", "#4", SockFail);      // connect
+ImportReg g_ws9("wsock32", "#9", SockHtons);     // htons
+ImportReg g_ws10("wsock32", "#10", SockFail);    // inet_addr
+ImportReg g_ws12("wsock32", "#12", SockFail);    // ioctlsocket
+ImportReg g_ws16("wsock32", "#16", SockFail);    // recv
+ImportReg g_ws19("wsock32", "#19", SockFail);    // send
+ImportReg g_ws23("wsock32", "#23", SockFail);    // socket
+ImportReg g_ws51("wsock32", "#51", SockZero);    // gethostbyaddr
+ImportReg g_ws52("wsock32", "#52", SockZero);    // gethostbyname
+ImportReg g_ws111("wsock32", "#111", SockErr);   // WSAGetLastError
+ImportReg g_ws115("wsock32", "#115", SockStartup);  // WSAStartup
+}  // namespace
 
 }  // namespace rt
