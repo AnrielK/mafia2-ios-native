@@ -141,7 +141,9 @@ uint32_t ProcAddress(const std::string& dll, const std::string& name) {
         {"kernel32!InitializeCriticalSectionEx", 12}, {"kernel32!IsProcessorFeaturePresent", 4},
         {"kernel32!GetFileAttributesExA", 12}, {"kernel32!InitializeCriticalSectionAndSpinCount", 8}, {"userenv!GetUserProfileDirectoryA", 12},
         {"dsound!DirectSoundCreate8", 12}, {"dsound!DirectSoundCreate", 12}, {"dsound!DirectSoundEnumerateA", 8},
-        {"dsound!DirectSoundEnumerateW", 8},
+        {"dsound!DirectSoundEnumerateW", 8}, {"dsound!DirectSoundCaptureCreate8", 12},
+        {"dsound!DirectSoundCaptureCreate", 12}, {"dsound!DirectSoundCaptureEnumerateA", 8},
+        {"dsound!DirectSoundCaptureEnumerateW", 8}, {"dsound!DirectSoundFullDuplexCreate", 40}, {"dsound!GetDeviceID", 8},
     };
     static std::map<std::string, uint32_t> cache;
     const std::string key = dll + "!" + name;

@@ -37,7 +37,7 @@ namespace {
 enum : int { M_MENU = 1, M_FOOT = 2, M_CAR = 4, M_MOVIE = 8, M_MAP = 16 };
 enum : int { SH_SMALL, SH_ROUND, SH_BIG, SH_PILL, SH_SQUARE };
 // inputs besides SDL scancodes
-enum : int { IN_LMB = 1000, IN_RMB, IN_MMB, IN_WHEEL_UP, IN_WHEEL_DOWN, IN_SETTINGS, IN_PAUSE, IN_RESUME, IN_SKIP, IN_TO_MENU,
+enum : int { IN_LMB = 1000, IN_RMB, IN_MMB, IN_WHEEL_UP, IN_WHEEL_DOWN, IN_SETTINGS, IN_PAUSE, IN_RESUME, IN_SKIP, IN_TO_MENU, IN_VEHICLE,
              IN_WEAPONS, IN_MAP_OPEN, IN_MAP_CLOSE, IN_PAN_UP, IN_PAN_DOWN, IN_PAN_LEFT, IN_PAN_RIGHT };
 }
 
@@ -97,6 +97,7 @@ static void RegisterDefaults() {
     M2Control *_fire, *_fire2, *_aim, *_jump, *_use, *_cover, *_reload, *_run, *_fists, *_enter, *_punch, *_crouch, *_walk, *_window;
     M2Control *_wprev, *_wnext, *_gPistol, *_gSmg, *_gRifle, *_gGrenade;
     M2Control *_left, *_right, *_gas, *_brake, *_hand, *_exit, *_horn, *_limit, *_radio, *_lookBack;
+    M2Control* _vehicle;  // on foot / in a car by hand (the game's state is not read yet)
     M2Control *_mup, *_mdown, *_mleft, *_mright, *_ok, *_back, *_resume, *_gear, *_toMenu;
     NSMapTable<UITouch*, id>* _owner;  // touch -> M2Control, @"stick" or @"look"
     UITouch* _stickTouch;
@@ -193,6 +194,7 @@ static void RegisterDefaults() {
         _back = Ctl(nil, @"Zpět", SDL_SCANCODE_ESCAPE, M_MENU, SH_PILL);
         _resume = Ctl(@"gamecontroller", nil, IN_RESUME, M_MENU, SH_SMALL);  // back to the game controls
         _toMenu = Ctl(@"cursorarrow", nil, IN_TO_MENU, P, SH_SMALL);  // the menu controls, no key (a menu the game opened)
+        _vehicle = Ctl(@"arrow.left.arrow.right", nil, IN_VEHICLE, F | C, SH_SMALL);  // on foot <-> car controls
         _gear = Ctl(@"gearshape", nil, IN_SETTINGS, M_MENU, SH_SMALL);
         _wheel = Ctl(@"circle.grid.cross.fill", nil, IN_WEAPONS, F, SH_SMALL);  // the weapon ring (as in Vietcong)
         // the map: pan (WASD), zoom (wheel), a marker (a click at the cursor; a finger dragged elsewhere moves it)
@@ -208,7 +210,7 @@ static void RegisterDefaults() {
         _ringSel = -1;
         _all = @[ _pause, _map, _cam, _skip, _fire, _aim, _jump, _use, _cover, _reload, _punch, _fire2, _run, _fists, _enter, _crouch, _walk, _window,
                   _wprev, _wnext, _gPistol, _gSmg, _gRifle, _gGrenade, _left, _right, _gas, _brake, _hand, _exit, _horn,
-                  _limit, _radio, _lookBack, _mup, _mdown, _mleft, _mright, _ok, _back, _resume, _gear, _toMenu,
+                  _limit, _radio, _lookBack, _mup, _mdown, _mleft, _mright, _ok, _back, _resume, _gear, _toMenu, _vehicle,
                   _wheel, _mapClose, _mapIn, _mapOut, _mapMark, _pW, _pA, _pS, _pD ];
         for (M2Control* c in _all) {
             c.layer = [CALayer layer];
@@ -326,7 +328,7 @@ static void RegisterDefaults() {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (M2Control* c in _all) {
-        c.visible = (c.modes & m) != 0 && (c != _resume || _lastPlayer);
+        c.visible = (c.modes & m) != 0;  // (the game's state is not read: "back to the game" always shows)
         c.layer.hidden = !c.visible;
     }
     _base.hidden = _knob.hidden = m != M_FOOT;
@@ -384,6 +386,7 @@ static void RegisterDefaults() {
     _map.frame = CGRectMake(x0 + step, yT, d, d);
     _cam.frame = CGRectMake(x0 + 2 * step, yT, d, d);
     _toMenu.frame = CGRectMake(x0 + 3 * step, yT, d, d);
+    _vehicle.frame = CGRectMake(x0 + 4 * step, yT, d, d);
     // on foot, the right hand: Fire big in the corner, Aim / Jump / Use / Cover / Reload around it
     const CGFloat fd = 76 * s, rd = 52 * s;
     _fire.frame = CGRectMake(xR - fd, yB - fd, fd, fd);
@@ -600,7 +603,14 @@ static void RegisterDefaults() {
             } else {
                 if (_resumeEsc) native::InjectKey(SDL_SCANCODE_ESCAPE, false);
                 _manualMenu = NO;
+                _lastPlayer = YES;  // until the game's state is read, the player says the game runs
                 _pauseFresh = NO;
+                dispatch_async(dispatch_get_main_queue(), ^{ [self pollState]; });
+            }
+            break;
+        case IN_VEHICLE:  // the car controls and back, by hand
+            if (!down) {
+                _inCar = !_inCar;
                 dispatch_async(dispatch_get_main_queue(), ^{ [self pollState]; });
             }
             break;
@@ -613,6 +623,10 @@ static void RegisterDefaults() {
             break;
         default:
             if (c.input > 0 && c.input < SDL_NUM_SCANCODES) native::InjectKey(SDL_Scancode(c.input), down);
+            if (!down && (c == _enter || c == _exit)) {  // getting into / out of a car: its controls (no state yet)
+                _inCar = c == _enter;
+                dispatch_async(dispatch_get_main_queue(), ^{ [self pollState]; });
+            }
             if (c == _back && !down && _pauseFresh && _manualMenu) {  // Back straight after Pause: the game goes on
                 _manualMenu = NO;
                 _pauseFresh = NO;

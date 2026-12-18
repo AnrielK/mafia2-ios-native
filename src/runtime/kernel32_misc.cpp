@@ -496,7 +496,10 @@ RT_IMPORT(kernel32, GetProcAddress) {
     }
     auto m = g_module_names.find(Arg(c, 0));
     if (m != g_module_names.end() && name >= 0x10000) {
-        if (const uint32_t a = ProcAddress(m->second, GuestStr(name))) return a;
+        if (const uint32_t a = ProcAddress(m->second, GuestStr(name))) {
+            if (m->second == "dsound") Log("GetProcAddress(%s!%s) -> %08x", m->second.c_str(), GuestStr(name).c_str(), a);
+            return a;
+        }
     }
     Log("GetProcAddress(%08x, %s): not found", Arg(c, 0), name < 0x10000 ? "#ordinal" : GuestStr(name).c_str());
     SetLastError(127);

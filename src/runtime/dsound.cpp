@@ -366,3 +366,21 @@ RT_IMPORT(dsound, DirectSoundEnumerateW) {
     CallGuest(Arg(c, 0), {0, strs, strs + 100, Arg(c, 1)}, kStdcall);
     return DS_OK;
 }
+
+// Capture (the microphone): none. The sound library asks for these with the playback functions and gives up on
+// DirectSound when one is missing.
+RT_IMPORT(dsound, DirectSoundCaptureCreate8) {
+    if (Arg(c, 1)) W32(Arg(c, 1), 0);
+    return 0x88780078u;  // DSERR_NODRIVER
+}
+RT_IMPORT(dsound, DirectSoundCaptureCreate) {
+    if (Arg(c, 1)) W32(Arg(c, 1), 0);
+    return 0x88780078u;
+}
+RT_IMPORT(dsound, DirectSoundCaptureEnumerateA) { return 0; }
+RT_IMPORT(dsound, DirectSoundCaptureEnumerateW) { return 0; }
+RT_IMPORT(dsound, DirectSoundFullDuplexCreate) { return 0x88780078u; }
+RT_IMPORT(dsound, GetDeviceID) {
+    if (Arg(c, 1)) memset(Ptr(Arg(c, 1)), 0, 16);
+    return 0;
+}
