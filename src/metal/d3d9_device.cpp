@@ -754,8 +754,6 @@ HRESULT Device::Reset(D3DPRESENT_PARAMETERS* pp) {
     return D3D_OK;
 }
 
-namespace { void CamPresent(uint64_t frame_no); }
-
 HRESULT Device::Present(const RECT* src, const RECT* dst, HWND, const RGNDATA*) {
     std::lock_guard<std::recursive_mutex> l(mutex_);
     Pool pool;
@@ -770,7 +768,6 @@ HRESULT Device::Present(const RECT* src, const RECT* dst, HWND, const RGNDATA*) 
         }
         cap_lines_.clear();
     }
-    CamPresent(frame_no_);
     struct NextFrame { Device* d; ~NextFrame() { ++d->frame_no_; d->compile_wait_ = {}; d->CaptureFrameStart(); } } next_frame{this};
     EndEncoders();
     int dw, dh, ww, wh;
@@ -1265,95 +1262,6 @@ HRESULT Device::GetPixelShader(IDirect3DPixelShader9** out) {
     return D3D_OK;
 }
 
-extern "C" void M2CamBlipDump(uint64_t) __attribute__((weak));
-extern "C" void M2CamFrame(const float* fwd) __attribute__((weak));
-// Camera jump probe: the first matrix (4+ registers) written to each vertex shader register in a frame is kept for
-// four frames. A one-frame blip (as the camera jumps look in videos) is a frame whose matrix differs from the frames
-// before and after it while those agree, and that is not a ping-pong (the frame before that matching it: two objects
-// taking turns at the register). Each 600 frames the registers that blipped are listed; the first blips of each
-// register are written out with the frame times.
-namespace {
-struct CamFrame {
-    float m[256][16];
-    uint16_t writes[256];
-    bool have[256];
-    double t;
-};
-CamFrame g_cam[4];
-int g_cam_cur = 0;
-uint32_t g_cam_frames = 0, g_cam_total = 0;
-uint16_t g_cam_reg_blips[256], g_cam_reg_logged[256];
-
-void CamNote(UINT r, const float* d, UINT n) {
-    if (n < 4 || r >= 256) return;
-    CamFrame& f = g_cam[g_cam_cur];
-    if (f.writes[r] < 0xffff) ++f.writes[r];
-    if (f.have[r]) return;
-    f.have[r] = true;
-    memcpy(f.m[r], d, 64);
-}
-
-float CamDist(const float* a, const float* b) {
-    float d = 0;
-    for (int i = 0; i < 16; ++i) d += std::fabs(a[i] - b[i]);
-    return d;
-}
-
-void CamPresent(uint64_t frame_no) {
-    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    CamFrame& cur = g_cam[g_cam_cur];
-    cur.t = now;
-    CamFrame& mid = g_cam[(g_cam_cur + 3) % 4];
-    CamFrame& old = g_cam[(g_cam_cur + 2) % 4];
-    CamFrame& older = g_cam[(g_cam_cur + 1) % 4];
-    if (M2CamFrame) {  // the view's forward: c0's fourth row, when c0 holds a perspective view-projection
-        const float* m = cur.m[0];
-        const float n = std::sqrt(m[12] * m[12] + m[13] * m[13] + m[14] * m[14]);
-        const bool ok = cur.have[0] && n > 0.98f && n < 1.02f && std::fabs(m[11] + 0.1f) < 0.05f;
-        float f[3] = {m[12] / (n > 0 ? n : 1), m[13] / (n > 0 ? n : 1), m[14] / (n > 0 ? n : 1)};
-        M2CamFrame(ok ? f : nullptr);
-    }
-    if (++g_cam_frames > 4) {
-        for (int r = 0; r < 256; ++r) {
-            if (!(cur.have[r] && mid.have[r] && old.have[r] && older.have[r])) continue;
-            float mag = 0;
-            for (int i = 0; i < 16; ++i) mag += std::fabs(old.m[r][i]);
-            const float d02 = CamDist(old.m[r], cur.m[r]), d01 = CamDist(old.m[r], mid.m[r]), d12 = CamDist(mid.m[r], cur.m[r]);
-            const float lim = 4 * d02 + 0.02f * mag;
-            if (!(d01 > lim && d12 > lim)) continue;
-            if (CamDist(older.m[r], mid.m[r]) < lim) continue;  // ping-pong between two matrices
-            ++g_cam_total;
-            if ((r == 0 || r == 100) && M2CamBlipDump) M2CamBlipDump(frame_no);
-            if (g_cam_reg_blips[r] < 0xffff) ++g_cam_reg_blips[r];
-            if (g_cam_reg_logged[r] >= 4) continue;
-            ++g_cam_reg_logged[r];
-            const float* a = old.m[r]; const float* b = mid.m[r]; const float* c = cur.m[r];
-            Log("cam blip: frame %llu c%d (writes %u/%u/%u), frame times %.1f / %.1f ms; d %.3f vs %.3f (mag %.2f)",
-                (unsigned long long)frame_no - 1, r, old.writes[r], mid.writes[r], cur.writes[r],
-                (mid.t - old.t) * 1000, (cur.t - mid.t) * 1000, d01, d02, mag);
-            for (int row = 0; row < 4; ++row)
-                Log("  r%d: %9.4f %9.4f %9.4f %9.4f | %9.4f %9.4f %9.4f %9.4f | %9.4f %9.4f %9.4f %9.4f", row,
-                    a[row * 4], a[row * 4 + 1], a[row * 4 + 2], a[row * 4 + 3], b[row * 4], b[row * 4 + 1], b[row * 4 + 2],
-                    b[row * 4 + 3], c[row * 4], c[row * 4 + 1], c[row * 4 + 2], c[row * 4 + 3]);
-        }
-        if (g_cam_frames % 600 == 0) {
-            char buf[512];
-            int n = 0;
-            for (int r = 0; r < 256 && n < 480; ++r)
-                if (g_cam_reg_blips[r]) n += snprintf(buf + n, sizeof buf - n, " c%d:%u", r, g_cam_reg_blips[r]);
-            buf[n] = 0;
-            Log("cam: last 600 frames: %u one-frame matrix blips%s", g_cam_total, buf);
-            g_cam_total = 0;
-            memset(g_cam_reg_blips, 0, sizeof g_cam_reg_blips);
-        }
-    }
-    g_cam_cur = (g_cam_cur + 1) % 4;
-    CamFrame& next = g_cam[g_cam_cur];
-    memset(next.have, 0, sizeof next.have);
-    memset(next.writes, 0, sizeof next.writes);
-}
-}  // namespace
-
 #define CONST_SETTER(Name, arr, T, max, dirty, maskf)                                         \
     HRESULT Device::Set##Name(UINT r, const T* d, UINT n) {                                    \
         if (!d || r + n > max) return D3DERR_INVALIDCALL;                                      \
@@ -1372,7 +1280,6 @@ void CamPresent(uint64_t frame_no) {
 CONST_SETTER(VertexShaderConstantF_, vsc, float, 256, vs_consts_dirty_, vsc)
 HRESULT Device::SetVertexShaderConstantF(UINT r, const float* d, UINT n) {
     const HRESULT h = SetVertexShaderConstantF_(r, d, n);
-    if (h == D3D_OK && !recording_) CamNote(r, d, n);
     return h;
 }
 HRESULT Device::GetVertexShaderConstantF(UINT r, float* d, UINT n) { return GetVertexShaderConstantF_(r, d, n); }

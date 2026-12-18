@@ -83,9 +83,12 @@ bad = 0
 imm_targets = set()
 
 
+CERTAIN = None  # phase 2: the instructions of phase 1 (only those hide a new start)
+
+
 def walk_one(f):
     global bad
-    if f in funcs or not is_code(f) or f in owner:
+    if f in funcs or not is_code(f) or (f in owner and (CERTAIN is None or f in CERTAIN)):
         return
     blocks = set()
     work = [f]
@@ -94,7 +97,7 @@ def walk_one(f):
         b = work.pop()
         if b in blocks or not is_code(b):
             continue
-        if b in owner and owner[b] != f:
+        if b in owner and owner[b] != f and (CERTAIN is None or b in CERTAIN):
             continue  # shared tail / another function's code
         blocks.add(b)
         va = b
@@ -151,8 +154,11 @@ def walk_all():
 # phase 1: the entry point, exports and everything reached by direct calls; phase 2: pointers found in data whose
 # target is not already code of a known function (switch tables point inside functions), repeated as it grows.
 walk_all()
+# Code reached in phase 1 is certain; a phase-2 function can be a misaligned decode of data or of another function,
+# so its instructions do not hide a pointer target (the static initializer table pointed into such a decode).
+CERTAIN = set(owner)
 for t in sorted(data_ptr_targets | imm_targets):
-    if t not in owner:
+    if t not in CERTAIN and t not in funcs:
         pending.append(t)
         walk_all()
 

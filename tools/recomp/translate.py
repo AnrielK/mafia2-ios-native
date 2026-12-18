@@ -18,6 +18,7 @@ REG32 = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]
 REG16 = ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di"]
 REG8L = ["al", "cl", "dl", "bl"]
 REG8H = ["ah", "ch", "dh", "bh"]
+SEGMENTS = {"cs": 0x23, "ds": 0x2b, "es": 0x2b, "ss": 0x2b, "fs": 0x53, "gs": 0x2b}
 
 
 class Unsupported(Exception):
@@ -129,6 +130,8 @@ class Fn:
             return "(c->r[%d] & 0xffu)" % REG8L.index(name)
         if name in REG8H:
             return "((c->r[%d] >> 8) & 0xffu)" % REG8H.index(name)
+        if name in SEGMENTS:
+            return "0x%xu" % SEGMENTS[name]  # the selectors of a 32-bit Windows process
         raise Unsupported("register " + name)
 
     def reg_write(self, name, v):
@@ -195,8 +198,11 @@ class Fn:
         m, ops, nxt = ins.mnemonic, ins.operands, ins.address + ins.size
         e = self.out.append
         rep = ""
-        if m.startswith("rep ") or m.startswith("repe ") or m.startswith("repne "):
+        if m.split(" ", 1)[0] in ("rep", "repe", "repne", "repz", "repnz") and " " in m:
             rep, m = m.split(" ", 1)
+            rep = {"repz": "repe", "repnz": "repne"}.get(rep, rep)
+            if not re.match(r"(movs|stos|lods|scas|cmps)[bwd]$", m) or any(self.is_x(o) for o in ops):
+                rep = ""  # "repz ret" and other prefixes that do nothing
         if m.startswith("lock "):
             m = m[5:]
             e("/* lock */")
@@ -352,9 +358,9 @@ class Fn:
             f = "__builtin_ctz(v)" if m == "bsf" else "(31 - __builtin_clz(v))"
             e("{ uint32_t v = %s; c->zf = v == 0; if (v) { %s } }" % (a, self.write(ops[0], f)))
         elif m == "pushfd":
-            e("{ uint32_t v = c->cf | 2u | (c->pf << 2) | (c->af << 4) | (c->zf << 6) | (c->sf << 7) | (c->df << 10) | (c->of << 11); c->r[4] -= 4; W32(c->r[4], v); }")
+            e("{ uint32_t v = c->cf | 2u | (c->pf << 2) | (c->af << 4) | (c->zf << 6) | (c->sf << 7) | (c->df << 10) | (c->of << 11) | (c->eflags_sys | 0x200u); c->r[4] -= 4; W32(c->r[4], v); }")
         elif m == "popfd":
-            e("{ uint32_t v = R32(c->r[4]); c->r[4] += 4; c->cf = v & 1; c->pf = (v >> 2) & 1; c->af = (v >> 4) & 1; c->zf = (v >> 6) & 1; c->sf = (v >> 7) & 1; c->df = (v >> 10) & 1; c->of = (v >> 11) & 1; }")
+            e("{ uint32_t v = R32(c->r[4]); c->r[4] += 4; c->cf = v & 1; c->pf = (v >> 2) & 1; c->af = (v >> 4) & 1; c->zf = (v >> 6) & 1; c->sf = (v >> 7) & 1; c->df = (v >> 10) & 1; c->of = (v >> 11) & 1; c->eflags_sys = v & 0x240000u; }")
         elif m == "push":
             v = self.read(ops[0], 4)
             e("{ uint32_t v = %s; c->r[4] -= 4; W32(c->r[4], v); }" % v)
@@ -362,6 +368,10 @@ class Fn:
             e("{ uint32_t v = R32(c->r[4]); c->r[4] += 4; %s }" % self.write(ops[0], "v"))
         elif m == "leave":
             e("c->r[4] = c->r[5]; c->r[5] = R32(c->r[4]); c->r[4] += 4;")
+        elif m == "xchg" and ops[0].size == 4 and X.X86_OP_MEM in (ops[0].type, ops[1].type):
+            mem, reg = (ops[0], ops[1]) if ops[0].type == X.X86_OP_MEM else (ops[1], ops[0])
+            e("{ uint32_t v = __atomic_exchange_n((uint32_t*)G(%s), %s, __ATOMIC_SEQ_CST); %s }" % (
+                self.addr(mem), self.read(reg), self.write(reg, "v")))
         elif m == "xchg":
             a, b = self.read(ops[0]), self.read(ops[1])
             e("{ uint32_t a = %s, b = %s; %s %s }" % (a, b, self.write(ops[0], "b"), self.write(ops[1], "a")))
@@ -372,14 +382,20 @@ class Fn:
         elif m.startswith("cmov"):
             e("if (%s) { %s }" % (cond_of(m, "cmov"), self.write(ops[0], self.read(ops[1]))))
         elif m in ("bt", "bts", "btr", "btc"):
-            if ops[0].type != X.X86_OP_REG:
-                raise Unsupported("bt mem")
-            a, b = self.read(ops[0]), self.read(ops[1])
-            e("{ uint32_t a = %s, k = (%s) & 31u; c->cf = (a >> k) & 1;" % (a, b))
-            if m != "bt":
-                v = {"bts": "a | (1u << k)", "btr": "a & ~(1u << k)", "btc": "a ^ (1u << k)"}[m]
-                e("  " + self.write(ops[0], v))
-            e("}")
+            v = {"bts": "a | (1u << k)", "btr": "a & ~(1u << k)", "btc": "a ^ (1u << k)"}.get(m)
+            if ops[0].type == X.X86_OP_MEM and ops[1].type == X.X86_OP_REG:
+                # a register bit offset reaches beyond the addressed dword
+                e("{ int32_t o = (int32_t)%s; uint32_t ad = %s + (uint32_t)((o >> 5) * 4), a = R32(ad), k = (uint32_t)o & 31u; c->cf = (a >> k) & 1;" % (
+                    self.read(ops[1]), self.addr(ops[0])))
+                if v:
+                    e("  W32(ad, %s);" % v)
+                e("}")
+            else:
+                a, b = self.read(ops[0]), self.read(ops[1])
+                e("{ uint32_t a = %s, k = (%s) & %du; c->cf = (a >> k) & 1;" % (a, b, n - 1))
+                if v:
+                    e("  " + self.write(ops[0], v))
+                e("}")
         elif m in ("std", "cld"):
             e("c->df = %d;" % (m == "std"))
         elif m in ("stc", "clc", "cmc"):
@@ -425,6 +441,10 @@ class Fn:
         elif m == "ret":
             k = ops[0].imm if ops else 0
             e("c->r[4] += %d; return;" % (4 + k))
+        elif m == "cpuid":
+            e("Cpuid(c);")
+        elif m == "rdtsc":
+            e("{ uint64_t t = Rdtsc(); c->r[0] = (uint32_t)t; c->r[2] = (uint32_t)(t >> 32); }")
         elif m in ("int3", "hlt", "ud2"):
             e("__builtin_trap();")
         elif m in ("sahf", "lahf"):
@@ -555,6 +575,15 @@ class Fn:
             e("W16(%s, (uint16_t)c->fpu_cw);" % self.addr(ops[0]))
         elif m == "fldcw":
             e("c->fpu_cw = R16(%s);" % self.addr(ops[0]))
+        elif m in ("fnsave", "fsave"):
+            # the 108-byte image: control, status, tag words, then the registers as 80-bit values; the unit resets
+            a = self.addr(ops[0])
+            e("{ uint32_t a = %s; memset(G(a), 0, 108); W16(a, (uint16_t)c->fpu_cw); W16(a + 4, (uint16_t)FStatus(c)); W16(a + 8, 0xffff);" % a)
+            e("  for (int i = 0; i < 8; ++i) F80Store(a + 28 + 10 * i, ST(i)); c->fpu_cw = 0x37f; c->fpu_sw = 0; c->st_top = 0; }")
+        elif m in ("frstor",):
+            a = self.addr(ops[0])
+            e("{ uint32_t a = %s; c->fpu_cw = R16(a); c->fpu_sw = R16(a + 4) & ~0x3800u; c->st_top = (R16(a + 4) >> 11) & 7;" % a)
+            e("  for (int i = 0; i < 8; ++i) ST(i) = F80Load(a + 28 + 10 * i); }")
         elif m in ("fninit", "finit"):
             e("c->fpu_cw = 0x37f; c->fpu_sw = 0; c->st_top = 0;")
         elif m in ("fnclex", "fclex"):
@@ -739,6 +768,9 @@ class Fn:
                 e("{ %s %s.q[0] = %s.q[1]; %s.q[1] = s.q[1]; }" % (self.load128(ops[1]), d, d, d))
         elif m == "pextrw":
             e(self.write(ops[0], "((uint16_t*)&%s)[%d]" % (self.xr(ops[1]), ops[2].imm & 7)))
+        elif m == "cvtpi2ps" and not self.is_x(ops[1]):
+            a = self.addr(ops[1])
+            e("{ Xmm* d = &%s; d->f[0] = (float)(int32_t)R32(%s); d->f[1] = (float)(int32_t)R32(%s + 4); }" % (self.xr(ops[0]), a, a))
         elif m == "ldmxcsr":
             e("c->mxcsr = R32(%s);" % self.addr(ops[0]))
         elif m == "stmxcsr":
@@ -792,6 +824,12 @@ class Fn:
             else:
                 self.out.append("%s return;" % self.call_to(prev_end))  # falls into the next function
         self.out.append("}")
+        def fix(mo):
+            t = int(mo.group(1), 16)
+            if t in self.insns:
+                return mo.group(0)
+            return "{ %s return; }" % self.call_to(t)  # a conditional tail call, or a branch out of the code
+        self.out = [re.sub(r"goto L_([0-9a-f]+);", fix, l) for l in self.out]
         used = set(re.findall(r"goto (L_[0-9a-f]+);", "\n".join(self.out)))
         return "\n".join(l for l in self.out if not (l.startswith("L_") and l.endswith(":;") and l[:-2] not in used))
 

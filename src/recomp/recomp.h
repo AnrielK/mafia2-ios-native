@@ -29,6 +29,7 @@ typedef struct Ctx {
     double st[8];
     uint32_t st_top;
     uint32_t fpu_sw, fpu_cw;
+    uint32_t eflags_sys;  // EFLAGS bits other than the arithmetic ones and DF (ID, AC: the cpuid checks toggle them)
 } Ctx;
 
 extern uint8_t* g_mem;
@@ -38,6 +39,7 @@ static inline uint8_t R8(uint32_t a) { return g_mem[a]; }
 static inline uint16_t R16(uint32_t a) { uint16_t v; memcpy(&v, G(a), 2); return v; }
 static inline uint32_t R32(uint32_t a) { uint32_t v; memcpy(&v, G(a), 4); return v; }
 static inline uint64_t R64(uint32_t a) { uint64_t v; memcpy(&v, G(a), 8); return v; }
+static inline uint64_t R48(uint32_t a) { uint64_t v = 0; memcpy(&v, G(a), 6); return v; }
 static inline void W8(uint32_t a, uint8_t v) { g_mem[a] = v; }
 static inline void W16(uint32_t a, uint16_t v) { memcpy(G(a), &v, 2); }
 static inline void W32(uint32_t a, uint32_t v) { memcpy(G(a), &v, 4); }
@@ -53,6 +55,9 @@ extern const GuestFnEntry g_fn_table[];
 extern const uint32_t g_fn_count;
 // Indirect calls and jumps: the translated function for a guest address (runtime table), or the import thunk.
 void Dispatch(Ctx* c, uint32_t target);
+// cpuid (eax, ecx in; eax ebx ecx edx out) and the time stamp counter (runtime)
+void Cpuid(Ctx* c);
+uint64_t Rdtsc(void);
 // A call into code that was not translated: fatal with the address (runtime).
 void Untranslated(Ctx* c, uint32_t target);
 

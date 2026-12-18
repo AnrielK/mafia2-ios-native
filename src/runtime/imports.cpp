@@ -1,0 +1,234 @@
+// Import thunks, Dispatch and the log.
+//
+// Every IAT slot and every host callback gets its own thunk address (kThunkBase + 4 * index). A guest call through
+// one lands in Dispatch, which runs the registered host handler with the guest stack as its arguments, then does
+// the callee's part of the return: pop the return address and, for stdcall, the argument bytes.
+#include <algorithm>
+#include <cstdio>
+#include <ctime>
+#include <map>
+#include <mutex>
+#include <vector>
+
+#include "runtime.h"
+
+namespace rt {
+namespace {
+
+struct Thunk {
+    std::string dll, name;
+    CallConv conv = kStdcall;
+    int32_t arg_bytes = 0;
+    ImportFn fn = nullptr;
+    bool warned = false;
+};
+
+struct ListEntry {
+    uint32_t iat;
+    const char* dll;
+    const char* name;
+    CallConv conv;
+    int32_t arg_bytes;
+};
+const ListEntry kList[] = {
+#define IMPORT(iat, dll, name, conv, nb) {iat, dll, name, conv, nb},
+#include "import_list.inc"
+#undef IMPORT
+};
+
+std::vector<Thunk>& Thunks() {
+    static std::vector<Thunk> t;
+    return t;
+}
+std::map<std::string, ImportFn>& Registry() {
+    static std::map<std::string, ImportFn> r;
+    return r;
+}
+std::mutex g_thunk_mutex;
+std::mutex g_log_mutex;
+FILE* g_log = nullptr;
+
+void VLog(const char* fmt, va_list ap) {
+    char buf[2048];
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    std::lock_guard<std::mutex> l(g_log_mutex);
+    fprintf(stderr, "%s\n", buf);
+    if (g_log) {
+        fprintf(g_log, "%s\n", buf);
+        fflush(g_log);
+    }
+}
+
+void EnsureThunkPage() {
+    static bool mapped = false;
+    if (!mapped) {
+        MapFixed(kThunkBase, kThunkSize);
+        memset(Ptr(kThunkBase), 0xcc, kThunkSize);
+        mapped = true;
+    }
+}
+
+}  // namespace
+
+void Log(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    VLog(fmt, ap);
+    va_end(ap);
+}
+
+void Fatal(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    VLog(fmt, ap);
+    va_end(ap);
+    abort();
+}
+
+void SetLogFile(const std::string& path) { g_log = fopen(path.c_str(), "w"); }
+
+ImportReg::ImportReg(const char* dll, const char* name, ImportFn fn) {
+    Registry()[std::string(dll) + "!" + name] = fn;
+}
+
+void AddImportThunk(uint32_t iat, const std::string& dll, const std::string& name) {
+    EnsureThunkPage();
+    std::lock_guard<std::mutex> l(g_thunk_mutex);
+    Thunk t;
+    t.dll = dll;
+    t.name = name;
+    t.arg_bytes = -1;
+    for (const ListEntry& e : kList) {
+        if (e.iat == iat) {
+            t.conv = e.conv;
+            t.arg_bytes = e.arg_bytes;
+        }
+    }
+    if (t.arg_bytes < 0) Fatal("imports: %s!%s is not in import_list.inc", dll.c_str(), name.c_str());
+    W32(iat, kThunkBase + 4 * uint32_t(Thunks().size()));
+    Thunks().push_back(t);
+}
+
+uint32_t HostThunk(const char* name, ImportFn fn, CallConv conv, uint32_t arg_bytes) {
+    EnsureThunkPage();
+    std::lock_guard<std::mutex> l(g_thunk_mutex);
+    Thunk t;
+    t.dll = "host";
+    t.name = name;
+    t.conv = conv;
+    t.arg_bytes = int32_t(arg_bytes);
+    t.fn = fn;
+    const uint32_t a = kThunkBase + 4 * uint32_t(Thunks().size());
+    if (a >= kReturnToHost) Fatal("imports: out of thunk addresses");
+    Thunks().push_back(t);
+    return a;
+}
+
+// GetProcAddress: functions looked up at run time, with their stdcall argument bytes.
+uint32_t ProcAddress(const std::string& dll, const std::string& name) {
+    static const std::map<std::string, uint32_t> kDynamic = {
+        {"kernel32!FlsAlloc", 4}, {"kernel32!FlsFree", 4}, {"kernel32!FlsGetValue", 4},
+        {"kernel32!FlsSetValue", 8}, {"kernel32!EncodePointer", 4}, {"kernel32!DecodePointer", 4},
+        {"kernel32!InitializeCriticalSectionEx", 12}, {"kernel32!IsProcessorFeaturePresent", 4},
+    };
+    static std::map<std::string, uint32_t> cache;
+    const std::string key = dll + "!" + name;
+    auto c = cache.find(key);
+    if (c != cache.end()) return c->second;
+    auto d = kDynamic.find(key);
+    auto r = Registry().find(key);
+    if (d == kDynamic.end() || r == Registry().end()) return 0;
+    return cache[key] = HostThunk(key.c_str(), r->second, kStdcall, d->second);
+}
+
+void BindImports() {
+    int missing = 0;
+    std::string list;
+    for (Thunk& t : Thunks()) {
+        if (t.fn) continue;
+        auto it = Registry().find(t.dll + "!" + t.name);
+        if (it != Registry().end()) {
+            t.fn = it->second;
+        } else {
+            ++missing;
+            list += " " + t.dll + "!" + t.name;
+        }
+    }
+    Log("imports: %zu thunks, %d without a handler (they return 0):%s", Thunks().size(), missing, list.c_str());
+}
+
+bool CallImport(Ctx* c, uint32_t target) {
+    if (target < kThunkBase || target >= kThunkBase + kThunkSize) return false;
+    const uint32_t idx = (target - kThunkBase) / 4;
+    if (idx >= Thunks().size()) return false;
+    Thunk& t = Thunks()[idx];
+    uint32_t r = 0;
+    if (t.fn) {
+        r = t.fn(c);
+    } else if (!t.warned) {
+        t.warned = true;
+        Log("imports: unimplemented %s!%s called from %08x (returns 0)", t.dll.c_str(), t.name.c_str(), R32(c->r[4]));
+    }
+    c->r[0] = r;
+    c->r[4] += 4 + (t.conv == kStdcall ? uint32_t(t.arg_bytes) : 0);
+    return true;
+}
+
+}  // namespace rt
+
+extern "C" void Dispatch(Ctx* c, uint32_t target) {
+    // binary search over the translated functions
+    uint32_t lo = 0, hi = g_fn_count;
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2;
+        if (g_fn_table[mid].va < target) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo < g_fn_count && g_fn_table[lo].va == target) {
+        g_fn_table[lo].fn(c);
+        return;
+    }
+    if (rt::CallImport(c, target)) return;
+    Untranslated(c, target);
+}
+
+extern "C" void Untranslated(Ctx* c, uint32_t target) {
+    rt::Fatal("untranslated code at %08x (called from %08x, esp %08x)", target, R32(c->r[4]), c->r[4]);
+}
+
+// A Core 2 class CPU with SSE (no SSE2, so the CRT keeps its x87 math functions).
+extern "C" void Cpuid(Ctx* c) {
+    const uint32_t leaf = c->r[0];
+    uint32_t a = 0, b = 0, cx = 0, d = 0;
+    if (leaf == 0) {
+        a = 1;
+        memcpy(&b, "Genu", 4);
+        memcpy(&d, "ineI", 4);
+        memcpy(&cx, "ntel", 4);
+    } else if (leaf == 1) {
+        a = 0x000006fb;                          // family 6, model 15
+        b = 0x00040800;                          // 4 logical processors
+        d = (1u << 0) | (1u << 4) | (1u << 8) | (1u << 15) | (1u << 23) | (1u << 24) | (1u << 25);
+    } else if (leaf == 0x80000000u) {
+        a = 0x80000004u;
+    } else if (leaf >= 0x80000002u && leaf <= 0x80000004u) {
+        static const char brand[49] = "Apple Silicon (recompiled)                      ";
+        memcpy(&a, brand + 16 * (leaf - 0x80000002u), 4);
+        memcpy(&b, brand + 16 * (leaf - 0x80000002u) + 4, 4);
+        memcpy(&cx, brand + 16 * (leaf - 0x80000002u) + 8, 4);
+        memcpy(&d, brand + 16 * (leaf - 0x80000002u) + 12, 4);
+    }
+    c->r[0] = a;
+    c->r[3] = b;
+    c->r[1] = cx;
+    c->r[2] = d;
+}
+
+extern "C" uint64_t Rdtsc(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
+}

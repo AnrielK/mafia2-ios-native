@@ -1,0 +1,129 @@
+// Runtime of the recompiled game: the guest address space, the loaded images, guest threads and the Win32 imports.
+//
+// Guest memory layout (one flat 4 GiB window, g_mem):
+//   0x00010000 ..             TEBs, PEB, process parameters
+//   0x00400000 .. 0x0215d000  mafia2.exe at its preferred base (no relocations)
+//   0x02200000 .. 0x7f000000  arena: VirtualAlloc, heaps, thread stacks, the DLLs (relocated)
+//   0x7f000000 ..             import thunks: one address per IAT slot, never executed (Dispatch catches them)
+#pragma once
+#include <cstdarg>
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+#include "recomp.h"
+
+namespace rt {
+
+constexpr uint32_t kImageBase = 0x00400000u;
+constexpr uint32_t kArenaLo = 0x02200000u;
+constexpr uint32_t kArenaHi = 0x7f000000u;
+constexpr uint32_t kThunkBase = 0x7f000000u;
+constexpr uint32_t kThunkSize = 0x00010000u;
+constexpr uint32_t kReturnToHost = 0x7f00fff0u;  // a guest call made by the host returns here
+
+// ---- log ----
+void Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+[[noreturn]] void Fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void SetLogFile(const std::string& path);
+
+// ---- memory ----
+bool ReserveWindow();
+// VirtualAlloc-like: page-granular, 64 KiB aligned regions of the arena; at = 0 picks a free place.
+uint32_t PageAlloc(uint32_t size, uint32_t at = 0);
+bool PageFree(uint32_t addr);
+uint32_t PageRegionSize(uint32_t addr);  // size of the region containing addr, 0 if none
+bool MapFixed(uint32_t addr, uint32_t size);  // outside the arena (image, thunks)
+
+template <typename T = uint8_t>
+inline T* Ptr(uint32_t a) { return reinterpret_cast<T*>(g_mem + a); }
+inline uint32_t Guest(const void* p) { return uint32_t(static_cast<const uint8_t*>(p) - g_mem); }
+uint32_t GuestStrDup(const char* s);  // copies into the guest heap
+std::string GuestStr(uint32_t a);
+std::string GuestWStr(uint32_t a);  // UTF-16 -> UTF-8
+
+// ---- guest heap (HeapAlloc / malloc of the imports) ----
+uint32_t HeapAllocate(uint32_t size, bool zero = false);
+uint32_t HeapRealloc(uint32_t p, uint32_t size);
+void HeapRelease(uint32_t p);
+uint32_t HeapBlockSize(uint32_t p);
+
+// ---- images ----
+struct Image {
+    std::string name;
+    uint32_t base = 0, size = 0, entry = 0;
+    uint32_t tls_dir = 0;
+    uint32_t stack_reserve = 0;
+};
+// Loads mafia2.exe from the game folder at its base and points its IAT at the import thunks.
+bool LoadExe(const std::string& path, Image* out);
+const Image& MainImage();
+
+// ---- imports ----
+enum CallConv { kStdcall, kCdecl };
+using ImportFn = uint32_t (*)(Ctx* c);
+struct ImportReg {
+    ImportReg(const char* dll, const char* name, ImportFn fn);
+};
+#define RT_IMPORT(dll, name)                                              \
+    static uint32_t Imp_##dll##_##name(Ctx* c);                           \
+    static ::rt::ImportReg reg_##dll##_##name(#dll, #name, Imp_##dll##_##name); \
+    static uint32_t Imp_##dll##_##name(Ctx* c)
+// The n-th stack argument (0-based) of the import being called.
+inline uint32_t Arg(Ctx* c, int n) { return R32(c->r[4] + 4 + 4 * n); }
+// edx:eax results
+inline uint32_t Ret64(Ctx* c, uint64_t v) { c->r[2] = uint32_t(v >> 32); return uint32_t(v); }
+void BindImports();
+uint32_t ProcAddress(const std::string& dll, const std::string& name);  // 0 if unknown  // resolves the thunks to the registered handlers
+bool CallImport(Ctx* c, uint32_t target);  // false if target is not a thunk
+// Registers a host function at a new thunk address (callbacks, COM vtables): returns the guest address.
+uint32_t HostThunk(const char* name, ImportFn fn, CallConv conv, uint32_t arg_bytes);
+
+// ---- threads ----
+struct Thread;
+Ctx* CurrentCtx();
+uint32_t CurrentThreadId();
+// Calls guest code at target with stdcall/cdecl arguments from the host; returns eax.
+uint32_t CallGuest(uint32_t target, std::initializer_list<uint32_t> args, CallConv conv = kStdcall);
+uint32_t NewThreadId();
+// Starts a host thread running guest code under the thread id tid (from NewThreadId); false on failure.
+bool StartGuestThread(uint32_t start, uint32_t param, uint32_t stack_size, uint32_t tid);
+void InitMainThread();
+using ThreadExitHook = void (*)(uint32_t tid, uint32_t code);
+void SetThreadExitHook(ThreadExitHook h);
+// Thrown by ExitThread; caught where the thread started.
+struct GuestThreadExit {
+    uint32_t code;
+};
+void SetLastError(uint32_t e);
+uint32_t GetLastError();
+uint32_t TlsAllocSlot();
+uint32_t TebAddr();
+
+// ---- files ----
+void SetGameDir(const std::string& game_root, const std::string& user_dir);
+// Windows path (absolute, or relative to the current directory) -> host path, matched case-insensitively.
+std::string HostPath(const std::string& win_path);
+std::string CurrentDirWin();
+void SetCurrentDirWin(const std::string& p);
+std::string ExePathWin();
+
+// ---- handles ----
+struct Object {
+    virtual ~Object() = default;
+    virtual bool Signaled(uint32_t tid) { (void)tid; return false; }
+    virtual void Acquire(uint32_t tid) { (void)tid; }  // after a successful wait
+};
+uint32_t NewHandle(Object* o);
+template <typename T>
+T* HandleAs(uint32_t h);
+Object* HandleObject(uint32_t h);
+bool CloseObjectHandle(uint32_t h);
+void NotifyWaiters();  // after an object's state changed
+// WaitForMultipleObjects semantics; returns WAIT_OBJECT_0 + i, WAIT_TIMEOUT or WAIT_FAILED
+uint32_t WaitObjects(const uint32_t* handles, uint32_t n, bool all, uint32_t timeout_ms);
+
+template <typename T>
+T* HandleAs(uint32_t h) { return dynamic_cast<T*>(HandleObject(h)); }
+
+}  // namespace rt
