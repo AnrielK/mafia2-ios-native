@@ -517,13 +517,76 @@ RT_IMPORT(kernel32, SetLastError) {
 }
 RT_IMPORT(kernel32, SetUnhandledExceptionFilter) { return 0; }
 RT_IMPORT(kernel32, UnhandledExceptionFilter) { return 0; }
-RT_IMPORT(kernel32, RaiseException) {
-    const uint32_t code = Arg(c, 0);
-    if (code == 0x406d1388u) return 0;  // MS_VC_EXCEPTION: setting a thread's name for the debugger
-    Fatal("RaiseException(%08x, flags %x, %u args) from %08x: guest exceptions are not supported yet", code, Arg(c, 1),
-          Arg(c, 2), R32(c->r[4]));
+// ---- structured exceptions: the fs:[0] chain of registrations {next, handler} ----
+namespace {
+constexpr uint32_t kChainEnd = 0xffffffffu;
+constexpr uint32_t EXCEPTION_NONCONTINUABLE = 1, EXCEPTION_UNWINDING = 2, EXCEPTION_EXIT_UNWIND = 4;
+
+// A CONTEXT (x86, 716 bytes) with the registers the handlers look at
+uint32_t MakeContext(Ctx* c, uint32_t eip) {
+    const uint32_t ctx = HeapAllocate(716, true);
+    W32(ctx, 0x10007);  // CONTEXT_FULL
+    W32(ctx + 0x9c, c->r[7]);
+    W32(ctx + 0xa0, c->r[6]);
+    W32(ctx + 0xa4, c->r[3]);
+    W32(ctx + 0xa8, c->r[2]);
+    W32(ctx + 0xac, c->r[1]);
+    W32(ctx + 0xb0, c->r[0]);
+    W32(ctx + 0xb4, c->r[5]);
+    W32(ctx + 0xb8, eip);
+    W32(ctx + 0xc4, c->r[4]);
+    return ctx;
 }
-RT_IMPORT(kernel32, RtlUnwind) { return 0; }
+}  // namespace
+
+RT_IMPORT(kernel32, RaiseException) {
+    const uint32_t code = Arg(c, 0), flags = Arg(c, 1), nargs = Arg(c, 2), args = Arg(c, 3);
+    if (code == 0x406d1388u) return 0;  // MS_VC_EXCEPTION: a thread's name for the debugger
+    const uint32_t from = R32(c->r[4]);
+    // EXCEPTION_RECORD: code, flags, nested record, address, number of parameters, parameters[15]
+    const uint32_t rec = HeapAllocate(80, true);
+    W32(rec, code);
+    W32(rec + 4, flags & EXCEPTION_NONCONTINUABLE);
+    W32(rec + 12, from);
+    W32(rec + 16, nargs > 15 ? 15 : nargs);
+    for (uint32_t i = 0; i < nargs && i < 15; ++i) W32(rec + 20 + 4 * i, R32(args + 4 * i));
+    const uint32_t ctx = MakeContext(c, from);
+    static int logged = 0;
+    if (++logged <= 50) Log("RaiseException(%08x) from %08x", code, from);
+    const uint32_t teb = c->fs_base;
+    for (uint32_t reg = R32(teb); reg && reg != kChainEnd; reg = R32(reg)) {
+        // handler(record, registration, context, dispatcher context): cdecl. A C++ catch does not come back here:
+        // the CRT unwinds and jumps to the catch's continuation (Dispatch resumes that function).
+        const uint32_t r = CallGuest(R32(reg + 4), {rec, reg, ctx, 0}, kCdecl);
+        if (r == 0) {  // ExceptionContinueExecution
+            if (flags & EXCEPTION_NONCONTINUABLE) Fatal("exception %08x: a handler continued a noncontinuable one", code);
+            return 0;
+        }
+    }
+    Fatal("unhandled exception %08x raised from %08x", code, from);
+}
+
+// RtlUnwind(target frame, target ip, record, return value): the handlers above the target frame run with the
+// unwinding flag and their registrations come off the chain.
+RT_IMPORT(kernel32, RtlUnwind) {
+    const uint32_t target = Arg(c, 0);
+    uint32_t rec = Arg(c, 2);
+    if (!rec) {
+        rec = HeapAllocate(80, true);
+        W32(rec, 0xc0000027u);  // STATUS_UNWIND
+    }
+    W32(rec + 4, R32(rec + 4) | EXCEPTION_UNWINDING | (target ? 0 : EXCEPTION_EXIT_UNWIND));
+    const uint32_t ctx = MakeContext(c, R32(c->r[4]));
+    const uint32_t teb = c->fs_base;
+    uint32_t reg = R32(teb);
+    while (reg && reg != kChainEnd && reg != target) {
+        CallGuest(R32(reg + 4), {rec, reg, ctx, 0}, kCdecl);
+        reg = R32(reg);
+        W32(teb, reg);
+    }
+    return Arg(c, 3);
+}
+
 RT_IMPORT(kernel32, FormatMessageA) { return 0; }
 
 // ---- resources (the exe's are not used by the game itself) ----

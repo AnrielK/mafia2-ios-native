@@ -991,7 +991,18 @@ class Fn:
             self.ins(self.insns[va])
             code[va] = self.out
         self.prune_flags(code)
-        self.out = ["void %s(Ctx* c) {" % name, "uint32_t jt = 0; (void)jt;"]
+        # A function that links an exception registration into fs:[0] can be resumed in the middle: a catch block's
+        # continuation (the CRT jumps there after unwinding). Its body takes the resume address; the wrapper keeps a
+        # jump buffer that Dispatch returns to (EhResume in recomp.h).
+        eh = any(i.mnemonic == "mov" and i.operands[0].type == X.X86_OP_MEM and i.operands[0].mem.segment
+                 and self.regname(i.operands[0].mem.segment) == "fs" and not i.operands[0].mem.base
+                 and not i.operands[0].mem.index and i.operands[0].mem.disp == 0 for i in self.insns.values())
+        if eh:
+            self.need_indirect = True
+            self.out = ["static void %s_body(Ctx* c, uint32_t resume) {" % name, "uint32_t jt = 0; (void)jt;",
+                        "if (resume) { jt = resume; goto L_indirect; }"]
+        else:
+            self.out = ["void %s(Ctx* c) {" % name, "uint32_t jt = 0; (void)jt;"]
         if order[0] != self.start:
             self.out.append("goto %s;" % self.label(self.start))
         prev_end = None
@@ -1027,7 +1038,18 @@ class Fn:
             return "{ %s return; }" % self.call_to(t)  # a conditional tail call, or a branch out of the code
         self.out = [re.sub(r"goto L_([0-9a-f]+);", fix, l) for l in self.out]
         used = set(re.findall(r"goto (L_[0-9a-f]+);", "\n".join(self.out)))
-        return "\n".join(l for l in self.out if not (re.match(r"L_[0-9a-f]{8}:;$", l) and l[:-2] not in used))
+        body = "\n".join(l for l in self.out if not (re.match(r"L_[0-9a-f]{8}:;$", l) and l[:-2] not in used))
+        if eh:
+            lo, hi = order[0], order[-1] + self.insns[order[-1]].size
+            body += ("\nvoid %s(Ctx* c) {\n"
+                     "EhResume eh; eh.prev = (EhResume*)c->eh; eh.lo = 0x%08xu; eh.hi = 0x%08xu; eh.target = 0;\n"
+                     "c->eh = &eh;\n"
+                     "volatile uint32_t resume = 0;\n"
+                     "if (_setjmp(eh.jb)) resume = eh.target;\n"
+                     "%s_body(c, resume);\n"
+                     "c->eh = eh.prev;\n"
+                     "}" % (name, lo, hi, name))
+        return body
 
 
 def main():

@@ -211,6 +211,14 @@ extern "C" void Dispatch(Ctx* c, uint32_t target) {
         return;
     }
     if (rt::CallImport(c, target)) return;
+    // a jump into a function further up this thread's stack (a catch block's continuation): resume it there
+    for (EhResume* e = static_cast<EhResume*>(c->eh); e; e = e->prev) {
+        if (target >= e->lo && target < e->hi) {
+            e->target = target;
+            c->eh = e;
+            _longjmp(e->jb, 1);
+        }
+    }
     Untranslated(c, target);
 }
 

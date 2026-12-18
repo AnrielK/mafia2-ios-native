@@ -5,6 +5,7 @@
 // g_mem: a guest address is an offset into it, so every guest pointer is valid host memory (unmapped parts fault).
 #pragma once
 #include <stdint.h>
+#include <setjmp.h>
 #include <string.h>
 
 #ifdef __cplusplus
@@ -30,7 +31,16 @@ typedef struct Ctx {
     uint32_t st_top;
     uint32_t fpu_sw, fpu_cw;
     uint32_t eflags_sys;  // EFLAGS bits other than the arithmetic ones and DF (ID, AC: the cpuid checks toggle them)
+    void* eh;             // innermost EhResume of this thread
 } Ctx;
+
+// A translated function with an exception registration: where Dispatch resumes it when guest code jumps to an
+// address inside it (lo..hi) from deeper down (a catch block's continuation after a C++ throw).
+typedef struct EhResume {
+    struct EhResume* prev;
+    uint32_t lo, hi, target;
+    jmp_buf jb;
+} EhResume;
 
 extern uint8_t* g_mem;
 
