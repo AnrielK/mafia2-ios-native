@@ -234,7 +234,6 @@ RT_IMPORT(kernel32, CreateEventW) {
 }
 RT_IMPORT(kernel32, OpenEventA) { return OpenNamed(Arg(c, 2)); }
 RT_IMPORT(kernel32, OpenEventW) { return OpenNamed(Arg(c, 2), true); }
-namespace rt {
 bool SetEventHandle(uint32_t h) {
     std::lock_guard<std::mutex> l(g_mutex);
     auto e = std::dynamic_pointer_cast<Event>(FindLocked(h));
@@ -243,7 +242,6 @@ bool SetEventHandle(uint32_t h) {
     g_cv.notify_all();
     return true;
 }
-}  // namespace rt
 RT_IMPORT(kernel32, SetEvent) { return SetEventHandle(Arg(c, 0)) ? 1 : 0; }
 RT_IMPORT(kernel32, ResetEvent) {
     std::lock_guard<std::mutex> l(g_mutex);
