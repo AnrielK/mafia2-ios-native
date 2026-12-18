@@ -1134,6 +1134,7 @@ class Fn:
         self.out = [re.sub(r"goto L_([0-9a-f]+);", fix, l) for l in self.out]
         used = set(re.findall(r"goto (L_[0-9a-f]+);", "\n".join(self.out)))
         body = "\n".join(l for l in self.out if not (re.match(r"L_[0-9a-f]{8}:;$", l) and l[:-2] not in used))
+        body = cache_state(body)
         if eh:
             lo, hi = order[0], order[-1] + self.insns[order[-1]].size
             body += ("\nvoid %s(Ctx* c) {\n"
@@ -1145,6 +1146,78 @@ class Fn:
                      "c->eh = eh.prev;\n"
                      "}" % (name, lo, hi, name))
         return body
+
+
+# ---- guest registers and flags in locals ----
+# Every guest store goes through a char pointer (g_mem), so the C compiler has to assume it may change anything in Ctx:
+# kept in c->r[], a register would be reloaded after every store. In locals (whose address is never taken) it stays in
+# a host register. The locals are written back to Ctx before anything that reads or changes guest state from outside
+# (calls into other translated functions, Dispatch, the runtime helpers that use registers or flags) and before
+# returning, and read back after those calls.
+_REGS = ["c->r[%d]" % i for i in range(8)]
+_FLAGS = ["c->cf", "c->zf", "c->sf", "c->of", "c->pf", "c->af"]
+_LOCAL = {**{"c->r[%d]" % i: "g%d" % i for i in range(8)}, **{f: "F" + f[3:] for f in _FLAGS}}
+_SYNC_CALL = re.compile(r"\b(Dispatch|Cpuid|Interrupt|Untranslated|FCompareFlags|f_[0-9a-f]{8}(?:_body)?)\(c\b")
+_STATE = re.compile(r"c->r\[[0-7]\]|c->(?:cf|zf|sf|of|pf|af)\b")
+_SPILL = "".join("%s = %s, " % (k, v) for k, v in _LOCAL.items())
+_RELOAD = "".join(", %s = %s" % (v, k) for k, v in _LOCAL.items())
+# Calls only need the registers: MSVC code never passes flags into or out of a call. FCompareFlags only writes flags.
+_SPILL_R = "".join("%s = %s, " % (k, v) for k, v in list(_LOCAL.items())[:8])
+_RELOAD_R = "".join(", %s = %s" % (v, k) for k, v in list(_LOCAL.items())[:8])
+_RELOAD_F = "".join(", %s = %s" % (v, k) for k, v in list(_LOCAL.items())[8:])
+
+
+def _close_paren(text, i):
+    depth = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise ValueError("unbalanced")
+
+
+def cache_state(body):
+    lines = body.split("\n")
+    head = lines[0]  # "void f(Ctx* c) {" or the EH body's opening line
+    out = []
+    for l in lines[1:]:
+        if l.startswith("/*"):
+            out.append(l)
+            continue
+        l = _STATE.sub(lambda m: _LOCAL[m.group(0)], l)
+        # calls: write back, call, read back (no read back when the function returns right after)
+        res, pos = [], 0
+        for m in _SYNC_CALL.finditer(l):
+            if m.start() < pos:
+                continue
+            open_at = l.index("(", m.start())
+            close_at = _close_paren(l, open_at)
+            call = l[m.start():close_at + 1]
+            tail = l[close_at + 1:]
+            res.append(l[pos:m.start()])
+            m2 = re.match(r"\s*;\s*return;", tail)
+            if m.group(1) == "FCompareFlags":
+                res.append("(%s%s)" % (call, _RELOAD_F))
+                pos = close_at + 1
+            elif m2:  # a tail call: no read back, and the return needs no second write back
+                res.append("(%s%s); __RET_NOSPILL__" % (_SPILL_R, call))
+                pos = close_at + 1 + m2.end()
+            else:
+                res.append("(%s%s%s)" % (_SPILL_R, call, _RELOAD_R))
+                pos = close_at + 1
+        res.append(l[pos:])
+        l = "".join(res)
+        # other returns: write back first
+        l = re.sub(r"\breturn;", "{ %s; return; }" % _SPILL_R.rstrip(", ").replace(", ", "; "), l)
+        l = l.replace("__RET_NOSPILL__", "return;")
+        out.append(l)
+    decl = "uint32_t " + ", ".join("%s = %s" % (v, k) for k, v in _LOCAL.items()) + ";"
+    return "\n".join([head, decl] + out)
 
 
 def main():

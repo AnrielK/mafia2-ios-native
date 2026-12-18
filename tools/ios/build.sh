@@ -37,7 +37,7 @@ echo "game code ($JOBS jobs)"
 for src in "$GEN"/*.c; do
     obj=$OUT/gen/$(basename "$src" .c).o
     if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ src/recomp/recomp.h -nt "$obj" ] || [ src/recomp/x87.h -nt "$obj" ]; then
-        echo "$CC $TARGET -O1 -w -fno-strict-aliasing -fno-stack-protector -fexceptions -I$GEN $INC -c $src -o $obj"
+        echo "$CC $TARGET -O2 -w -fno-strict-aliasing -fno-stack-protector -fexceptions -I$GEN $INC -c $src -o $obj"
     fi
 done > "$OUT/gen_cmds.txt"
 echo "  $(wc -l < "$OUT/gen_cmds.txt") files to compile"
