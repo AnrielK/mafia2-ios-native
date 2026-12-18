@@ -199,9 +199,37 @@ def looks_like_start(t):  # aligned, after padding or a return: not a label insi
     return image[o - 1] in (0xcc, 0x90, 0xc3) or image[o - 3] == 0xc2
 
 
+def short_stub(t):  # a few instructions straight to a ret (the CRT's x87 helpers: fstp st(0); fld1; ret)
+    va = t
+    for _ in range(8):
+        ins = decode(va)
+        if ins is None:
+            return False
+        m = ins.mnemonic
+        if m == "ret":
+            return True
+        if m.startswith("j") or m in ("call", "int3", "hlt", "ud2", "retf", "iretd") or m.startswith("loop"):
+            return False
+        va += ins.size
+    return False
+
+
+# Pointers at unaligned places in the data (packed tables: the CRT's x87 exception tables point at such stubs)
+unaligned = set()
+if not reloc_at:
+    for s in pe.sections:
+        if s.Characteristics & 0x20000000:
+            continue
+        lo = base + s.VirtualAddress
+        for at in range(lo, lo + min(s.Misc_VirtualSize, s.SizeOfRawData) - 3):
+            if at % 4:
+                v = u32(at)
+                if v is not None and is_code(v) and v not in funcs and short_stub(v):
+                    unaligned.add(v)
+
 forced = 0
-for t in sorted(imm_targets | {v for v in data_ptr_targets if looks_like_start(v)}):
-    if t not in funcs and t in owner and is_code(t) and decode(t) is not None:
+for t in sorted(imm_targets | {v for v in data_ptr_targets if looks_like_start(v)} | unaligned):
+    if t not in funcs and (t in owner or t in unaligned) and is_code(t) and decode(t) is not None:
         pending.clear()
         walk_one(t, force=True)
         forced += 1

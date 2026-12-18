@@ -10,7 +10,9 @@
 #include <pthread.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #include "runtime.h"
 
@@ -43,36 +45,86 @@ void* GameThread(void*) {
 void MetalLog(const char* s) { rt::Log("%s", s); }
 
 // SDL game controller -> XInput state
-// sound: the runtime's waveOut on an SDL audio device (the runtime pulls the game's blocks from SDL's audio thread)
-SDL_AudioDeviceID g_audio[2] = {};
-rt::AudioPullFn g_audio_pull[2] = {};
-void AudioCallback(void* slot, Uint8* out, int len) { g_audio_pull[reinterpret_cast<intptr_t>(slot)](out, len); }
+// sound: one SDL audio device (iOS gives one), float stereo 48 kHz; every source of the runtime (slot 0 the game's
+// waveOut / DirectSound, slot 1 a movie) is converted to it by an SDL_AudioStream and mixed in the device callback
+struct AudioSlot {
+    rt::AudioPullFn pull = nullptr;
+    SDL_AudioStream* stream = nullptr;
+    int block = 4;  // bytes per source frame
+    std::vector<uint8_t> tmp;
+};
+SDL_AudioDeviceID g_audio = 0;
+SDL_mutex* g_audio_mutex = nullptr;
+AudioSlot g_slots[2];
+std::vector<float> g_mixbuf;
+constexpr int kOutRate = 48000;
+
+void AudioCallback(void*, Uint8* out, int len) {
+    float* o = reinterpret_cast<float*>(out);
+    const int n = len / 4;
+    std::fill(o, o + n, 0.f);
+    SDL_LockMutex(g_audio_mutex);
+    for (AudioSlot& s : g_slots) {
+        if (!s.pull || !s.stream) continue;
+        int guard = 0;
+        while (SDL_AudioStreamAvailable(s.stream) < len && guard++ < 16) {  // pull the source until it covers the output
+            const int frames = 512;
+            s.tmp.resize(size_t(frames * s.block));
+            s.pull(s.tmp.data(), int(s.tmp.size()));
+            SDL_AudioStreamPut(s.stream, s.tmp.data(), int(s.tmp.size()));
+        }
+        g_mixbuf.resize(size_t(n));
+        const int got = SDL_AudioStreamGet(s.stream, g_mixbuf.data(), len);
+        for (int i = 0; i < got / 4; ++i) o[i] += g_mixbuf[size_t(i)];
+    }
+    SDL_UnlockMutex(g_audio_mutex);
+    for (int i = 0; i < n; ++i) o[i] = o[i] > 1.f ? 1.f : o[i] < -1.f ? -1.f : o[i];
+}
+
 bool AudioOpen(int slot, int rate, int channels, rt::AudioFormat format, rt::AudioPullFn pull) {
     if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
         rt::Log("audio: %s", SDL_GetError());
         return false;
     }
-    if (g_audio[slot]) SDL_CloseAudioDevice(g_audio[slot]);
-    g_audio_pull[slot] = pull;
-    SDL_AudioSpec want = {}, have = {};
-    want.freq = rate;
-    want.channels = Uint8(channels);
-    want.format = format == rt::kAudioF32 ? AUDIO_F32SYS : format == rt::kAudioU8 ? AUDIO_U8 : AUDIO_S16SYS;
-    want.samples = 1024;
-    want.callback = AudioCallback;
-    want.userdata = reinterpret_cast<void*>(intptr_t(slot));
-    g_audio[slot] = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);  // SDL converts to what the device wants
-    if (!g_audio[slot]) {
+    if (!g_audio_mutex) g_audio_mutex = SDL_CreateMutex();
+    if (!g_audio) {
+        SDL_AudioSpec want = {}, have = {};
+        want.freq = kOutRate;
+        want.channels = 2;
+        want.format = AUDIO_F32SYS;
+        want.samples = 1024;
+        want.callback = AudioCallback;
+        g_audio = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);  // SDL converts to what the hardware wants
+        if (!g_audio) {
+            rt::Log("audio: %s", SDL_GetError());
+            return false;
+        }
+        SDL_PauseAudioDevice(g_audio, 0);
+    }
+    const SDL_AudioFormat f = format == rt::kAudioF32 ? AUDIO_F32SYS : format == rt::kAudioU8 ? AUDIO_U8 : AUDIO_S16SYS;
+    SDL_AudioStream* st = SDL_NewAudioStream(f, Uint8(channels), rate, AUDIO_F32SYS, 2, kOutRate);
+    if (!st) {
         rt::Log("audio: %s", SDL_GetError());
         return false;
     }
-    rt::Log("audio %d: %d Hz %d ch (device %d Hz %d ch)", slot, rate, channels, have.freq, have.channels);
-    SDL_PauseAudioDevice(g_audio[slot], 0);
+    SDL_LockMutex(g_audio_mutex);
+    AudioSlot& s = g_slots[slot];
+    if (s.stream) SDL_FreeAudioStream(s.stream);
+    s.stream = st;
+    s.pull = pull;
+    s.block = channels * (format == rt::kAudioF32 ? 4 : format == rt::kAudioU8 ? 1 : 2);
+    SDL_UnlockMutex(g_audio_mutex);
+    rt::Log("audio %d: %d Hz %d ch", slot, rate, channels);
     return true;
 }
 void AudioClose(int slot) {
-    if (g_audio[slot]) SDL_CloseAudioDevice(g_audio[slot]);
-    g_audio[slot] = 0;
+    if (!g_audio_mutex) return;
+    SDL_LockMutex(g_audio_mutex);
+    AudioSlot& s = g_slots[slot];
+    if (s.stream) SDL_FreeAudioStream(s.stream);
+    s.stream = nullptr;
+    s.pull = nullptr;
+    SDL_UnlockMutex(g_audio_mutex);
 }
 SDL_GameController* g_pad = nullptr;
 int g_finger = -1;  // the finger that moves the menu cursor
