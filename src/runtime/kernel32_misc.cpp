@@ -481,6 +481,12 @@ RT_IMPORT(kernel32, LoadLibraryA) {
     if (const uint32_t b = LoadTranslatedDll(n)) return b;
     return ModuleHandle(n);
 }
+RT_IMPORT(kernel32, LoadLibraryW) {
+    const std::string n = GuestWStr(Arg(c, 0));
+    Log("LoadLibraryW(%s)", n.c_str());
+    if (const uint32_t b = LoadTranslatedDll(n)) return b;
+    return ModuleHandle(n);
+}
 RT_IMPORT(kernel32, FreeLibrary) { return 1; }
 RT_IMPORT(kernel32, GetProcAddress) {
     const uint32_t name = Arg(c, 1);

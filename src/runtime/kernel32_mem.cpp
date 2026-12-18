@@ -27,6 +27,11 @@ RT_IMPORT(kernel32, HeapReAlloc) {
 RT_IMPORT(kernel32, HeapSize) { return HeapBlockSize(Arg(c, 2)); }
 
 RT_IMPORT(kernel32, GlobalAlloc) { return HeapAllocate(Arg(c, 1), (Arg(c, 0) & 0x40) != 0); }
+RT_IMPORT(kernel32, LocalAlloc) { return HeapAllocate(Arg(c, 1), (Arg(c, 0) & 0x40) != 0); }
+RT_IMPORT(kernel32, LocalFree) {
+    if (Arg(c, 0)) HeapRelease(Arg(c, 0));
+    return 0;
+}
 RT_IMPORT(kernel32, GlobalLock) { return Arg(c, 0); }
 RT_IMPORT(kernel32, GlobalUnlock) { return 1; }
 

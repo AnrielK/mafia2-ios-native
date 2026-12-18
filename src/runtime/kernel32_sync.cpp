@@ -88,11 +88,11 @@ std::shared_ptr<Object> FindLocked(uint32_t h) {
 
 // Named objects: OpenX/CreateX with a name share the object.
 template <typename T, typename F>
-uint32_t CreateNamed(uint32_t name_ptr, F make, bool* existed) {
+uint32_t CreateNamed(uint32_t name_ptr, F make, bool* existed, bool wide = false) {
     std::lock_guard<std::mutex> l(g_mutex);
     *existed = false;
     if (name_ptr) {
-        const std::string name = GuestStr(name_ptr);
+        const std::string name = wide ? GuestWStr(name_ptr) : GuestStr(name_ptr);
         auto it = g_named.find(name);
         if (it != g_named.end()) {
             if (auto o = it->second.lock()) {
@@ -107,9 +107,9 @@ uint32_t CreateNamed(uint32_t name_ptr, F make, bool* existed) {
     return AddLocked(std::shared_ptr<Object>(make()));
 }
 
-uint32_t OpenNamed(uint32_t name_ptr) {
+uint32_t OpenNamed(uint32_t name_ptr, bool wide = false) {
     std::lock_guard<std::mutex> l(g_mutex);
-    auto it = g_named.find(GuestStr(name_ptr));
+    auto it = g_named.find(wide ? GuestWStr(name_ptr) : GuestStr(name_ptr));
     if (it == g_named.end()) return 0;
     auto o = it->second.lock();
     return o ? AddLocked(o) : 0;
@@ -225,7 +225,15 @@ RT_IMPORT(kernel32, CreateEventA) {
     SetLastError(existed ? 183 : 0);
     return h;
 }
+RT_IMPORT(kernel32, CreateEventW) {
+    const bool manual = Arg(c, 1) != 0, init = Arg(c, 2) != 0;
+    bool existed;
+    const uint32_t h = CreateNamed<Event>(Arg(c, 3), [&] { return new Event(manual, init); }, &existed, true);
+    SetLastError(existed ? 183 : 0);
+    return h;
+}
 RT_IMPORT(kernel32, OpenEventA) { return OpenNamed(Arg(c, 2)); }
+RT_IMPORT(kernel32, OpenEventW) { return OpenNamed(Arg(c, 2), true); }
 RT_IMPORT(kernel32, SetEvent) {
     std::lock_guard<std::mutex> l(g_mutex);
     auto e = std::dynamic_pointer_cast<Event>(FindLocked(Arg(c, 0)));
