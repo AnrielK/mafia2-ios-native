@@ -295,3 +295,18 @@ RT_IMPORT(common, SteamAPI_Shutdown) { return 0; }
 RT_IMPORT(common, SteamAPI_RunCallbacks) { return 0; }
 
 }  // namespace rt
+
+namespace rt {
+// ---- d3dx9: no HLSL compiler (the game's shaders come precompiled) ----
+RT_IMPORT(d3dx9_42, D3DXCompileShader) {
+    for (int i = 7; i <= 9; ++i) {
+        if (Arg(c, i)) W32(Arg(c, i), 0);
+    }
+    Log("D3DXCompileShader(%s, %s): not available", GuestStr(Arg(c, 4)).c_str(), GuestStr(Arg(c, 5)).c_str());
+    return 0x80004005u;  // E_FAIL
+}
+RT_IMPORT(d3dx9_42, D3DXDisassembleShader) {
+    if (Arg(c, 3)) W32(Arg(c, 3), 0);
+    return 0x80004005u;
+}
+}  // namespace rt

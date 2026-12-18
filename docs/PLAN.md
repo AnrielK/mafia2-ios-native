@@ -24,4 +24,11 @@ layers. This port translates the game itself, with every translated function che
 
 ## Not taken over
 Everything of the previous port except `src/metal` and the touch controls (both written for that port, not part of
-the upstream recompiled core). The camera-probe hooks still in `src/metal/d3d9_device.cpp` are diagnostics to remove.
+the upstream recompiled core).
+
+## State (December 2026)
+- Discovery: 107 031 functions in mafia2.exe (6.2 M instructions); PhysXCore 10 247, NxCooking 1 186.
+- Translation: all but ~600 functions (data decoded as code: in/out, far jumps); flags only where read.
+- Verification: thousands of leaf functions match unicorn (registers, memory, x87 top of stack).
+- Runtime: the game starts on the desktop test host (CRT start-up, threads, file system) until it needs its data.
+- Next: run on the device (data files), sound (waveOut), Bink videos, GameStateBits for the touch controls.
