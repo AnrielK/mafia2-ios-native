@@ -1,0 +1,55 @@
+// Runtime interface of the translated code (tools/recomp/translate.py).
+//
+// Guest state: the eight 32-bit registers, the arithmetic flags held one per field (the C compiler drops the ones
+// nobody reads), the direction flag, the x87 unit and the SSE registers. Guest memory is one flat 4 GiB window at
+// g_mem: a guest address is an offset into it, so every guest pointer is valid host memory (unmapped parts fault).
+#pragma once
+#include <stdint.h>
+#include <string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef union {
+    float f[4];
+    double d[2];
+    uint32_t u[4];
+    uint64_t q[2];
+} Xmm;
+
+typedef struct Ctx {
+    uint32_t r[8];  // eax ecx edx ebx esp ebp esi edi
+    uint32_t cf, zf, sf, of, pf, af, df;
+    uint32_t fs_base;
+    Xmm xmm[8];
+    uint32_t mxcsr;
+    // x87: registers as 80-bit values (see x87.h), top of stack, status and control words
+    uint8_t st[8][16];
+    uint32_t st_top;
+    uint16_t fpu_sw, fpu_cw;
+} Ctx;
+
+extern uint8_t* g_mem;
+
+static inline uint8_t* G(uint32_t a) { return g_mem + a; }
+static inline uint8_t R8(uint32_t a) { return g_mem[a]; }
+static inline uint16_t R16(uint32_t a) { uint16_t v; memcpy(&v, G(a), 2); return v; }
+static inline uint32_t R32(uint32_t a) { uint32_t v; memcpy(&v, G(a), 4); return v; }
+static inline uint64_t R64(uint32_t a) { uint64_t v; memcpy(&v, G(a), 8); return v; }
+static inline void W8(uint32_t a, uint8_t v) { g_mem[a] = v; }
+static inline void W16(uint32_t a, uint16_t v) { memcpy(G(a), &v, 2); }
+static inline void W32(uint32_t a, uint32_t v) { memcpy(G(a), &v, 4); }
+static inline void W64(uint32_t a, uint64_t v) { memcpy(G(a), &v, 8); }
+
+static inline uint32_t Parity(uint32_t v) { return !__builtin_parity(v & 0xff); }
+
+typedef void (*GuestFn)(Ctx*);
+// Indirect calls and jumps: the translated function for a guest address (runtime table), or the import thunk.
+void Dispatch(Ctx* c, uint32_t target);
+// A call into code that was not translated: fatal with the address (runtime).
+void Untranslated(Ctx* c, uint32_t target);
+
+#ifdef __cplusplus
+}
+#endif
