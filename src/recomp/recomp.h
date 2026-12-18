@@ -51,8 +51,8 @@ static inline uint32_t Parity(uint32_t v) { return !__builtin_parity(v & 0xff); 
 
 typedef void (*GuestFn)(Ctx*);
 typedef struct { uint32_t va; GuestFn fn; } GuestFnEntry;
-extern const GuestFnEntry g_fn_table[];
-extern const uint32_t g_fn_count;
+// Each translated image registers its sorted function table at startup (runtime).
+void RegisterFnTable(const GuestFnEntry* table, uint32_t count);
 // Indirect calls and jumps: the translated function for a guest address (runtime table), or the import thunk.
 void Dispatch(Ctx* c, uint32_t target);
 // cpuid (eax, ecx in; eax ebx ecx edx out) and the time stamp counter (runtime)

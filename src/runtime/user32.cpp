@@ -275,6 +275,14 @@ RT_IMPORT(wtsapi32, WTSRegisterSessionNotification) { return 1; }
 RT_IMPORT(wtsapi32, WTSUnRegisterSessionNotification) { return 1; }
 RT_IMPORT(userenv, CreateEnvironmentBlock) { return 0; }
 RT_IMPORT(userenv, DestroyEnvironmentBlock) { return 1; }
+RT_IMPORT(userenv, GetUserProfileDirectoryA) {
+    const char dir[] = "C:\\Users\\Player";
+    const uint32_t size = Arg(c, 2) ? R32(Arg(c, 2)) : 0;
+    if (Arg(c, 2)) W32(Arg(c, 2), sizeof dir);
+    if (size < sizeof dir || !Arg(c, 1)) return 0;
+    memcpy(Ptr(Arg(c, 1)), dir, sizeof dir);
+    return 1;
+}
 
 // ---- winmm: timers (audio output goes through the game's own sound library) ----
 RT_IMPORT(winmm, waveOutGetNumDevs) { return 0; }

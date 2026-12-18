@@ -130,6 +130,7 @@ uint32_t ProcAddress(const std::string& dll, const std::string& name) {
         {"kernel32!FlsAlloc", 4}, {"kernel32!FlsFree", 4}, {"kernel32!FlsGetValue", 4},
         {"kernel32!FlsSetValue", 8}, {"kernel32!EncodePointer", 4}, {"kernel32!DecodePointer", 4},
         {"kernel32!InitializeCriticalSectionEx", 12}, {"kernel32!IsProcessorFeaturePresent", 4},
+        {"kernel32!GetFileAttributesExA", 12}, {"userenv!GetUserProfileDirectoryA", 12},
     };
     static std::map<std::string, uint32_t> cache;
     const std::string key = dll + "!" + name;
@@ -176,19 +177,34 @@ bool CallImport(Ctx* c, uint32_t target) {
 
 }  // namespace rt
 
+namespace {
+std::vector<GuestFnEntry>& FnTable() {
+    static std::vector<GuestFnEntry> t;
+    return t;
+}
+}  // namespace
+
+extern "C" void RegisterFnTable(const GuestFnEntry* table, uint32_t count) {
+    // called by static constructors before main: the images do not overlap, so a merge keeps the order
+    std::vector<GuestFnEntry>& t = FnTable();
+    t.insert(t.end(), table, table + count);
+    std::sort(t.begin(), t.end(), [](const GuestFnEntry& a, const GuestFnEntry& b) { return a.va < b.va; });
+}
+
 extern "C" void Dispatch(Ctx* c, uint32_t target) {
     // binary search over the translated functions
-    uint32_t lo = 0, hi = g_fn_count;
+    const std::vector<GuestFnEntry>& t = FnTable();
+    size_t lo = 0, hi = t.size();
     while (lo < hi) {
-        const uint32_t mid = (lo + hi) / 2;
-        if (g_fn_table[mid].va < target) {
+        const size_t mid = (lo + hi) / 2;
+        if (t[mid].va < target) {
             lo = mid + 1;
         } else {
             hi = mid;
         }
     }
-    if (lo < g_fn_count && g_fn_table[lo].va == target) {
-        g_fn_table[lo].fn(c);
+    if (lo < t.size() && t[lo].va == target) {
+        t[lo].fn(c);
         return;
     }
     if (rt::CallImport(c, target)) return;

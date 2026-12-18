@@ -311,6 +311,27 @@ RT_IMPORT(kernel32, GetFileAttributesA) {
     return S_ISDIR(st.st_mode) ? 0x10 : 0x80;
 }
 RT_IMPORT(kernel32, SetFileAttributesA) { return 1; }
+RT_IMPORT(kernel32, GetFileAttributesExA) {
+    // WIN32_FILE_ATTRIBUTE_DATA: attributes, creation, access, write FILETIMEs, size high, size low
+    struct stat st;
+    if (stat(HostPath(GuestStr(Arg(c, 0))).c_str(), &st)) {
+        SetLastError(2);
+        return 0;
+    }
+    const uint32_t o = Arg(c, 2);
+    W32(o, S_ISDIR(st.st_mode) ? 0x10 : 0x80);
+#ifdef __APPLE__
+    const struct timespec m = st.st_mtimespec;
+#else
+    const struct timespec m = st.st_mtim;
+#endif
+    WinTimeOf(m, o + 4);
+    WinTimeOf(m, o + 12);
+    WinTimeOf(m, o + 20);
+    W32(o + 28, uint32_t(uint64_t(st.st_size) >> 32));
+    W32(o + 32, uint32_t(st.st_size));
+    return 1;
+}
 RT_IMPORT(kernel32, CreateDirectoryA) {
     const std::string h = HostPath(GuestStr(Arg(c, 0)));
     const int r = mkdir(h.c_str(), 0755);

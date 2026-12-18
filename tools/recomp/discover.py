@@ -81,6 +81,7 @@ owner = {}  # instruction va -> function start
 pending = list(roots)
 bad = 0
 imm_targets = set()
+call_targets = set()
 
 
 CERTAIN = None  # phase 2: the instructions of phase 1 (only those hide a new start)
@@ -88,8 +89,10 @@ CERTAIN = None  # phase 2: the instructions of phase 1 (only those hide a new st
 
 def walk_one(f):
     global bad
-    if f in funcs or not is_code(f) or (f in owner and (CERTAIN is None or f in CERTAIN)):
+    if f in funcs or not is_code(f):
         return
+    if f in owner and f not in call_targets and (CERTAIN is None or f in CERTAIN):
+        return  # code of another function (a direct call target is always a function of its own)
     blocks = set()
     work = [f]
     insns = 0
@@ -97,7 +100,7 @@ def walk_one(f):
         b = work.pop()
         if b in blocks or not is_code(b):
             continue
-        if b in owner and owner[b] != f and (CERTAIN is None or b in CERTAIN):
+        if b != f and b in owner and owner[b] != f and (CERTAIN is None or b in CERTAIN):
             continue  # shared tail / another function's code
         blocks.add(b)
         va = b
@@ -116,6 +119,7 @@ def walk_one(f):
                     imm_targets.add(op.imm & 0xffffffff)
             if m == "call":
                 if ops and ops[0].type == X.X86_OP_IMM and is_code(ops[0].imm):
+                    call_targets.add(ops[0].imm)
                     pending.append(ops[0].imm)
             elif m == "jmp":
                 if ops and ops[0].type == X.X86_OP_IMM:
@@ -124,10 +128,14 @@ def walk_one(f):
                         work.append(t)  # (a jump to a known function start is a tail call)
                 elif ops and ops[0].type == X.X86_OP_MEM and ops[0].mem.base == 0 and ops[0].mem.scale == 4:
                     tbl = ops[0].mem.disp & 0xffffffff  # switch table: in data, or right after the code (MSVC)
-                    n = 0
+                    n = skipped = 0
                     while n < 4096:
                         v = u32(tbl)
                         if v is None or not is_code(v) or (tbl in owner and n):
+                            if not n and skipped < 3 and v is not None:
+                                skipped += 1  # tables whose first entries are never used (the CRT's memcpy)
+                                tbl += 4
+                                continue
                             break
                         work.append(v)
                         tbl += 4

@@ -26,8 +26,11 @@ class Unsupported(Exception):
 
 
 class Image:
-    def __init__(self, path):
+    def __init__(self, path, base=None):
         self.pe = pefile.PE(path)
+        if base is not None and base != self.pe.OPTIONAL_HEADER.ImageBase:
+            self.pe.relocate_image(base)  # a DLL translated for the address the runtime loads it at
+            self.pe.OPTIONAL_HEADER.ImageBase = base
         self.base = self.pe.OPTIONAL_HEADER.ImageBase
         self.mem = self.pe.get_memory_mapped_image()
         self.exec_ranges = [(self.base + s.VirtualAddress, self.base + s.VirtualAddress + s.Misc_VirtualSize)
@@ -73,13 +76,20 @@ def walk(img, start, func_starts):
                         work.append(t)
                 elif ops[0].type == X.X86_OP_MEM and ops[0].mem.base == 0 and ops[0].mem.scale == 4 and ops[0].mem.index:
                     tbl, lst = ops[0].mem.disp & 0xffffffff, []
+                    skipped = 0
                     while len(lst) < 4096:
                         v = img.u32(tbl)
                         if v is None or not img.is_code(v) or (tbl in insns and lst):
+                            if not lst and skipped < 3 and v is not None:
+                                skipped += 1  # tables whose first entries are never used (the CRT's memcpy)
+                                tbl += 4
+                                continue
                             break
                         lst.append(v)
                         tbl += 4
-                    switches[va] = lst
+                    # None marks a table that may be incomplete (leading entries skipped, a negative index into it):
+                    # its jump falls back to every instruction of the function
+                    switches[va] = lst + ([None] if skipped or len(lst) < 2 else [])
                     for t in lst:
                         targets.add(t)
                         work.append(t)
@@ -413,13 +423,22 @@ class Fn:
                     e(self.call_to(ta) + " return;")
             elif ins.address in self.switches:
                 idx = self.read(t)
-                e("switch (%s) {" % idx.replace("R32(", "R32(", 1))
-                e("default: Dispatch(c, %s); return;" % idx)
-                for i, ta in enumerate(sorted(set(self.switches[ins.address]))):
+                entries = self.switches[ins.address]
+                e("switch (%s) {" % idx)
+                if None in entries:
+                    self.need_indirect = True
+                    e("default: jt = %s; goto L_indirect;" % idx)
+                else:
+                    e("default: Dispatch(c, %s); return;" % idx)
+                for i, ta in enumerate(sorted(set(x for x in entries if x is not None))):
                     e("case 0x%08xu: goto %s;" % (ta, self.label(ta)))
                 e("}")
+            elif t.type == X.X86_OP_MEM and not t.mem.base and not t.mem.index:
+                e("Dispatch(c, %s); return;" % self.read(t))  # through a pointer variable or the IAT: a tail call
             else:
-                e("Dispatch(c, %s); return;" % self.read(t))
+                # jmp reg / jmp [reg...]: inside this function (a table the walk did not see) or a tail call
+                self.need_indirect = True
+                e("jt = %s; goto L_indirect;" % self.read(t))
         elif m.startswith("j") or m in ("loop", "loope", "loopne"):
             ta = ops[0].imm & 0xffffffff
             if m == "jecxz":
@@ -880,10 +899,96 @@ class Fn:
             stop = "!c->zf" if rep == "repe" else "c->zf"
             e("while (c->r[1]) { %s c->r[1] -= 1; if (%s) break; }" % (body, stop))
 
+    # ---- flag liveness: assignments to flags nobody reads before they are written again are dropped ----
+    FLAGS = ("cf", "zf", "sf", "of", "pf", "af")
+    KILL_ALL = {"add", "sub", "cmp", "adc", "sbb", "neg", "and", "or", "xor", "test", "popfd", "comiss", "ucomiss",
+                "comisd", "ucomisd", "fcomi", "fcomip", "fucomi", "fucomip", "fcompi", "fucompi", "call"}
+
+    def kills(self, ins):
+        m = ins.mnemonic.split(" ")[-1]
+        if m in self.KILL_ALL:
+            return set(self.FLAGS)
+        if m in ("inc", "dec"):
+            return {"zf", "sf", "of", "pf", "af"}
+        if m in ("bt", "bts", "btr", "btc"):
+            return {"cf"}
+        if m == "sahf":
+            return {"cf", "pf", "af", "zf", "sf"}
+        if m in ("shl", "sal", "shr", "sar") and len(ins.operands) > 1 and ins.operands[1].type == X.X86_OP_IMM:
+            return set(self.FLAGS) if ins.operands[1].imm & 31 else set()
+        return set()
+
+    def successors(self, va):
+        ins = self.insns[va]
+        m = ins.mnemonic.split(" ")[-1]
+        nxt = va + ins.size
+        if m == "ret":
+            return [], True  # flags at a return stay as computed (hand-written code can return them)
+        if m in ("int3", "hlt", "ud2"):
+            return [], False
+        if m == "jmp":
+            t = ins.operands[0]
+            if t.type == X.X86_OP_IMM:
+                ta = t.imm & 0xffffffff
+                return ([ta], False) if ta in self.insns else ([], True)
+            if va in self.switches and None not in self.switches[va]:
+                return list(self.switches[va]), True
+            return [], True
+        succ = [nxt]
+        if (m.startswith("j") or m.startswith("loop")) and ins.operands and ins.operands[0].type == X.X86_OP_IMM:
+            succ.append(ins.operands[0].imm & 0xffffffff)
+        unknown = any(x not in self.insns for x in succ)
+        return [x for x in succ if x in self.insns], unknown
+
+    def prune_flags(self, code):
+        reads, kill = {}, {}
+        for va, lines in code.items():
+            text = "\n".join(lines)
+            r = set()
+            for f in self.FLAGS:
+                for mo in re.finditer(r"c->%s\b(\s*=(?!=))?" % f, text):
+                    if not mo.group(1):
+                        r.add(f)
+            reads[va], kill[va] = r, self.kills(self.insns[va])
+        succ = {va: self.successors(va) for va in code}
+        live_in = {va: set() for va in code}
+        order = sorted(code, reverse=True)
+        changed = True
+        while changed:
+            changed = False
+            for va in order:
+                nexts, unknown = succ[va]
+                out = set(self.FLAGS) if unknown else set().union(*[live_in[n] for n in nexts]) if nexts else set()
+                li = reads[va] | (out - kill[va])
+                if li != live_in[va]:
+                    live_in[va] = li
+                    changed = True
+        for va, lines in code.items():
+            nexts, unknown = succ[va]
+            out = set(self.FLAGS) if unknown else set().union(*[live_in[n] for n in nexts]) if nexts else set()
+            dead = kill[va] - out
+            if not dead:
+                continue
+            text = "\n".join(lines)
+            for f in dead:
+                # drop "c->f = ...;" unless the instruction itself reads the new value afterwards
+                assigns = list(re.finditer(r"c->%s = [^;]*;" % f, text))
+                if len(assigns) != 1 or len(re.findall(r"c->%s\b" % f, text)) != 1:
+                    continue
+                text = text[:assigns[0].start()] + text[assigns[0].end():]
+            code[va] = text.split("\n")
+
     def emit(self):
         name = self.names[self.start]
-        self.out = ["void %s(Ctx* c) {" % name]
+        self.need_indirect = False
         order = sorted(self.insns)
+        code = {}
+        for va in order:
+            self.out = []
+            self.ins(self.insns[va])
+            code[va] = self.out
+        self.prune_flags(code)
+        self.out = ["void %s(Ctx* c) {" % name, "uint32_t jt = 0; (void)jt;"]
         if order[0] != self.start:
             self.out.append("goto %s;" % self.label(self.start))
         prev_end = None
@@ -894,7 +999,7 @@ class Fn:
                                 else "%s return;" % self.call_to(prev_end))
             self.out.append("%s:;" % self.label(va))
             self.out.append("/* %08x %s %s */" % (va, ins.mnemonic, ins.op_str))
-            self.ins(ins)
+            self.out += code[va]
             m = ins.mnemonic
             ends = m in ("jmp", "ret", "int3", "hlt", "ud2")
             prev_end = None if ends else va + ins.size
@@ -903,6 +1008,14 @@ class Fn:
                 self.out.append("goto %s;" % self.label(prev_end))
             else:
                 self.out.append("%s return;" % self.call_to(prev_end))  # falls into the next function
+        if self.need_indirect:
+            # computed jumps: any instruction of this function, else another function (a tail call)
+            self.out.append("L_indirect:;")
+            self.out.append("switch (jt) {")
+            for va in order:
+                self.out.append("case 0x%08xu: goto %s;" % (va, self.label(va)))
+            self.out.append("default: Dispatch(c, jt); return;")
+            self.out.append("}")
         self.out.append("}")
         def fix(mo):
             t = int(mo.group(1), 16)
@@ -911,7 +1024,7 @@ class Fn:
             return "{ %s return; }" % self.call_to(t)  # a conditional tail call, or a branch out of the code
         self.out = [re.sub(r"goto L_([0-9a-f]+);", fix, l) for l in self.out]
         used = set(re.findall(r"goto (L_[0-9a-f]+);", "\n".join(self.out)))
-        return "\n".join(l for l in self.out if not (l.startswith("L_") and l.endswith(":;") and l[:-2] not in used))
+        return "\n".join(l for l in self.out if not (re.match(r"L_[0-9a-f]{8}:;$", l) and l[:-2] not in used))
 
 
 def main():
@@ -922,8 +1035,10 @@ def main():
     ap.add_argument("functions")
     ap.add_argument("outdir")
     ap.add_argument("--per-file", type=int, default=2000)
+    ap.add_argument("--module", default="exe", help="name of this image's function table")
+    ap.add_argument("--base", type=lambda v: int(v, 0), default=None, help="load address of a DLL")
     a = ap.parse_args()
-    img = Image(a.exe)
+    img = Image(a.exe, a.base)
     starts = sorted(int(l.split()[0], 16) for l in open(a.functions) if l.strip())
     sset = set(starts)
     names = {s: "f_%08x" % s for s in starts}
@@ -934,8 +1049,8 @@ def main():
     def flush():
         nonlocal chunk, idx
         if chunk:
-            with open(os.path.join(a.outdir, "part_%03d.c" % idx), "w") as f:
-                f.write('#include "recomp.h"\n#include "decls.h"\n\n' + "\n\n".join(chunk) + "\n")
+            with open(os.path.join(a.outdir, "%s_%03d.c" % (a.module, idx)), "w") as f:
+                f.write('#include "recomp.h"\n#include "%s_decls.h"\n\n' % a.module + "\n\n".join(chunk) + "\n")
             idx += 1
             chunk = []
 
@@ -952,12 +1067,12 @@ def main():
         if len(chunk) >= a.per_file:
             flush()
     flush()
-    with open(os.path.join(a.outdir, "decls.h"), "w") as f:
+    with open(os.path.join(a.outdir, "%s_decls.h" % a.module), "w") as f:
         f.write("#pragma once\n" + "".join("void %s(Ctx* c);\n" % names[s] for s in starts))
-    with open(os.path.join(a.outdir, "table.c"), "w") as f:
-        f.write('#include "recomp.h"\n#include "decls.h"\n\nconst GuestFnEntry g_fn_table[] = {\n')
+    with open(os.path.join(a.outdir, "%s_table.c" % a.module), "w") as f:
+        f.write('#include "recomp.h"\n#include "%s_decls.h"\n\nstatic const GuestFnEntry kTable[] = {\n' % a.module)
         f.write("".join("  {0x%08xu, %s},\n" % (s, names[s]) for s in starts))
-        f.write("};\nconst uint32_t g_fn_count = %d;\n" % len(starts))
+        f.write("};\n__attribute__((constructor)) static void Register(void) { RegisterFnTable(kTable, %d); }\n" % len(starts))
     print("translated %d, untranslated %d" % (ok, len(bad)))
     for k, v in missing.most_common(40):
         print("  %-12s %d" % (k, v))
