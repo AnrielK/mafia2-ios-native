@@ -1,0 +1,11 @@
+# game files are never committed (they live only in the draft release "game-files")
+*.exe
+*.dll
+*.sds
+*.bik
+game/
+out/
+build/
+generated/
+__pycache__/
+.DS_Store

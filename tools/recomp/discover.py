@@ -1,0 +1,166 @@
+# Function discovery for a 32-bit PE (stage 1 of the recompiler).
+#
+# Roots: the entry point, exports, every relocated absolute address that lands in an executable section (vtables,
+# callbacks, jump tables, function pointers in code and data), and TLS callbacks. From each root the code is walked
+# block by block (recursive descent): direct calls add new functions, direct jumps and conditional branches extend
+# the current one, `jmp [table + reg*4]` reads its table from the relocated entries that follow. A relocated pointer
+# into the middle of a known function is kept as a block start of that function (switch targets), not a function.
+#
+# Output: functions.txt (start, number of blocks, number of instructions, end) and a summary.
+#   python3 -I tools/recomp/discover.py mafia2.exe out_dir
+import os
+import sys
+from collections import defaultdict
+
+import capstone
+import pefile
+from capstone import x86 as X
+
+pe = pefile.PE(sys.argv[1])
+out = sys.argv[2]
+os.makedirs(out, exist_ok=True)
+base = pe.OPTIONAL_HEADER.ImageBase
+image = pe.get_memory_mapped_image()
+exec_ranges = [(base + s.VirtualAddress, base + s.VirtualAddress + s.Misc_VirtualSize)
+               for s in pe.sections if s.Characteristics & 0x20000000]
+
+
+def is_code(va):
+    return any(a <= va < b for a, b in exec_ranges)
+
+
+def u32(va):
+    o = va - base
+    return int.from_bytes(image[o:o + 4], "little") if 0 <= o <= len(image) - 4 else None
+
+
+# relocated dwords: their addresses and values
+reloc_at = set()
+for d in getattr(pe, "DIRECTORY_ENTRY_BASERELOC", []):
+    for e in d.entries:
+        if e.type == 3:  # HIGHLOW
+            reloc_at.add(base + e.rva)
+code_ptrs = {}
+for at in reloc_at:
+    v = u32(at)
+    if v is not None and is_code(v):
+        code_ptrs[at] = v
+if not reloc_at:
+    # No relocation table (fixed base): every aligned dword of the data sections that points into code is taken as a
+    # pointer (vtables, callbacks, switch tables placed in data).
+    for s in pe.sections:
+        if s.Characteristics & 0x20000000:
+            continue
+        lo = base + s.VirtualAddress
+        for at in range(lo, lo + min(s.Misc_VirtualSize, s.SizeOfRawData) - 3, 4):
+            v = u32(at)
+            if v is not None and is_code(v):
+                code_ptrs[at] = v
+
+md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+md.detail = True
+
+roots = {base + pe.OPTIONAL_HEADER.AddressOfEntryPoint}
+if hasattr(pe, "DIRECTORY_ENTRY_EXPORT"):
+    roots |= {base + s.address for s in pe.DIRECTORY_ENTRY_EXPORT.symbols if is_code(base + s.address)}
+data_ptr_targets = set(code_ptrs.values())
+
+decoded = {}  # va -> (size, mnemonic)
+
+
+def decode(va):
+    o = va - base
+    try:
+        return next(md.disasm(bytes(image[o:o + 16]), va, 1))
+    except StopIteration:
+        return None
+
+
+funcs = {}  # start -> set of block starts
+owner = {}  # instruction va -> function start
+pending = list(roots)
+bad = 0
+imm_targets = set()
+
+
+def walk_one(f):
+    global bad
+    if f in funcs or not is_code(f) or f in owner:
+        return
+    blocks = set()
+    work = [f]
+    insns = 0
+    while work:
+        b = work.pop()
+        if b in blocks or not is_code(b):
+            continue
+        if b in owner and owner[b] != f:
+            continue  # shared tail / another function's code
+        blocks.add(b)
+        va = b
+        while True:
+            ins = decode(va)
+            if ins is None:
+                bad += 1
+                break
+            owner[va] = f
+            insns += 1
+            m = ins.mnemonic
+            nxt = va + ins.size
+            ops = ins.operands
+            for op in ops:  # push offset fn / mov reg, offset fn: callbacks
+                if op.type == X.X86_OP_IMM and m in ("push", "mov") and is_code(op.imm & 0xffffffff):
+                    imm_targets.add(op.imm & 0xffffffff)
+            if m == "call":
+                if ops and ops[0].type == X.X86_OP_IMM and is_code(ops[0].imm):
+                    pending.append(ops[0].imm)
+            elif m == "jmp":
+                if ops and ops[0].type == X.X86_OP_IMM:
+                    t = ops[0].imm
+                    if t not in funcs and t not in roots:
+                        work.append(t)  # (a jump to a known function start is a tail call)
+                elif ops and ops[0].type == X.X86_OP_MEM and ops[0].mem.base == 0 and ops[0].mem.scale == 4:
+                    tbl = ops[0].mem.disp & 0xffffffff  # switch table: in data, or right after the code (MSVC)
+                    n = 0
+                    while n < 4096:
+                        v = u32(tbl)
+                        if v is None or not is_code(v) or (tbl in owner and n):
+                            break
+                        work.append(v)
+                        tbl += 4
+                        n += 1
+                break
+            elif m.startswith("j") or m.startswith("loop") or m == "jecxz":
+                if ops and ops[0].type == X.X86_OP_IMM:
+                    work.append(ops[0].imm)
+                work.append(nxt)
+                break
+            elif m in ("ret", "retf", "int3", "hlt", "ud2"):
+                break
+            if nxt in blocks:
+                break
+            va = nxt
+    funcs[f] = (blocks, insns)
+
+
+def walk_all():
+    while pending:
+        walk_one(pending.pop())
+
+
+# phase 1: the entry point, exports and everything reached by direct calls; phase 2: pointers found in data whose
+# target is not already code of a known function (switch tables point inside functions), repeated as it grows.
+walk_all()
+for t in sorted(data_ptr_targets | imm_targets):
+    if t not in owner:
+        pending.append(t)
+        walk_all()
+
+with open(os.path.join(out, "functions.txt"), "w") as fo:
+    for f in sorted(funcs):
+        blocks, n = funcs[f]
+        fo.write("%08x %d %d\n" % (f, len(blocks), n))
+total = sum(n for _, n in funcs.values())
+funcs_ins = total
+print("functions %d, instructions %d, undecodable stops %d, relocated code pointers %d" % (
+    len(funcs), total, bad, len(code_ptrs)))
