@@ -145,6 +145,13 @@ def walk_one(f):
                         work.append(v)
                         tbl += 4
                         n += 1
+                    base_t, k = ops[0].mem.disp & 0xffffffff, 1  # entries below: a negative index
+                    while k <= 64:
+                        v = u32(base_t - 4 * k)
+                        if v is None or not is_code(v) or abs(v - va) > 0x10000 or (base_t - 4 * k) in owner:
+                            break
+                        work.append(v)
+                        k += 1
                 break
             elif m.startswith("j") or m.startswith("loop") or m == "jecxz":
                 if ops and ops[0].type == X.X86_OP_IMM:

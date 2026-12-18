@@ -89,7 +89,18 @@ def walk(img, start, func_starts):
                         tbl += 4
                     # None marks a table that may be incomplete (leading entries skipped, a negative index into it):
                     # its jump falls back to every instruction of the function
-                    switches[va] = lst + ([None] if skipped or len(lst) < 2 else [])
+                    # entries below the table address: an index that counts up to zero (the CRT's memmove reads
+                    # [table_end + ecx*4] with a negative ecx)
+                    back, k = [], 1
+                    base = ops[0].mem.disp & 0xffffffff
+                    while k <= 64:
+                        v = img.u32(base - 4 * k)
+                        if v is None or not img.is_code(v) or abs(v - va) > 0x10000 or (base - 4 * k) in insns:
+                            break
+                        back.append(v)
+                        k += 1
+                    lst += back
+                    switches[va] = lst + ([None] if skipped or back or len(lst) < 2 else [])
                     for t in lst:
                         targets.add(t)
                         work.append(t)
