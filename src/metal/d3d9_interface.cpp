@@ -153,10 +153,23 @@ HRESULT Direct3D9::GetAdapterIdentifier(UINT a, DWORD, D3DADAPTER_IDENTIFIER9* i
     return D3D_OK;
 }
 
-UINT Direct3D9::GetAdapterModeCount(UINT, D3DFORMAT f) { return f == D3DFMT_X8R8G8B8 || f == D3DFMT_A8R8G8B8 ? 1 : 0; }
+// The resolutions the game's settings offer: the backbuffer is scaled to the screen, so any size works; the wide ones
+// fit a phone (2796x1290 is the iPhone 15 Pro Max's panel).
+namespace {
+const struct { UINT w, h; } kModes[] = {
+    {960, 540}, {1280, 720}, {1398, 645}, {1600, 900}, {1920, 886}, {1920, 1080}, {2560, 1181}, {2796, 1290},
+};
+}
+UINT Direct3D9::GetAdapterModeCount(UINT, D3DFORMAT f) {
+    return f == D3DFMT_X8R8G8B8 || f == D3DFMT_A8R8G8B8 ? UINT(sizeof kModes / sizeof kModes[0]) : 0;
+}
 HRESULT Direct3D9::EnumAdapterModes(UINT, D3DFORMAT f, UINT i, D3DDISPLAYMODE* m) {
-    if (i != 0 || !m) return D3DERR_INVALIDCALL;
-    return GetAdapterDisplayMode(0, m) == D3D_OK && (f == D3DFMT_X8R8G8B8 || f == D3DFMT_A8R8G8B8) ? D3D_OK : D3DERR_INVALIDCALL;
+    if (!m || i >= sizeof kModes / sizeof kModes[0] || (f != D3DFMT_X8R8G8B8 && f != D3DFMT_A8R8G8B8)) return D3DERR_INVALIDCALL;
+    m->Width = kModes[i].w;
+    m->Height = kModes[i].h;
+    m->RefreshRate = 60;
+    m->Format = f;
+    return D3D_OK;
 }
 HRESULT Direct3D9::GetAdapterDisplayMode(UINT, D3DDISPLAYMODE* m) {
     if (!m) return D3DERR_INVALIDCALL;

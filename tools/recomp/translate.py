@@ -61,6 +61,9 @@ class Image:
 ALIASES = {"fstpnce": "fstp"}
 
 
+SETJMP = set()  # the setjmp functions (main fills it)
+
+
 class Renamed:
     """A capstone instruction with another mnemonic; everything else is the original's."""
 
@@ -1086,6 +1089,9 @@ class Fn:
         eh = any(i.mnemonic == "mov" and i.operands[0].type == X.X86_OP_MEM and i.operands[0].mem.segment
                  and self.regname(i.operands[0].mem.segment) == "fs" and not i.operands[0].mem.base
                  and not i.operands[0].mem.index and i.operands[0].mem.disp == 0 for i in self.insns.values())
+        # A function that calls setjmp is resumed the same way: longjmp comes back right after the call.
+        eh = eh or any(i.mnemonic == "call" and i.operands and i.operands[0].type == X.X86_OP_IMM
+                       and (i.operands[0].imm & 0xffffffff) in SETJMP for i in self.insns.values())
         if eh:
             self.need_indirect = True
             self.out = ["static void %s_body(Ctx* c, uint32_t resume) {" % name, "uint32_t jt = 0; (void)jt;",
@@ -1156,6 +1162,22 @@ def main():
     starts = sorted(int(l.split()[0], 16) for l in open(a.functions) if l.strip())
     sset = set(starts)
     names = {s: "f_%08x" % s for s in starts}
+    # The CRT's _setjmp3 writes its "VC20" cookie into the jump buffer: the functions holding that constant are setjmp,
+    # and their callers resume after the call when longjmp comes back (Lua's error handling).
+    import bisect
+    for sec in img.pe.sections:
+        if not sec.Characteristics & 0x20000000:
+            continue
+        data = sec.get_data()
+        at = data.find(b"\x30\x32\x43\x56")
+        while at >= 0:
+            va = img.base + sec.VirtualAddress + at
+            k = bisect.bisect_right(starts, va) - 1
+            if k >= 0:
+                SETJMP.add(starts[k])
+            at = data.find(b"\x30\x32\x43\x56", at + 1)
+    if SETJMP:
+        print("setjmp: %s" % " ".join("%08x" % v for v in sorted(SETJMP)))
     os.makedirs(a.outdir, exist_ok=True)
     missing = collections.Counter()
     ok, bad, chunk, idx = 0, [], [], 0

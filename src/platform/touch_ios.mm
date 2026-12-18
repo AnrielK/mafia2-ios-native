@@ -860,16 +860,18 @@ static void RegisterDefaults() {
                    pick:^(NSInteger i) {
                        M2TouchView* v = me;
                        switch (i) {
-                           case 0: [v tapKey:SDL_SCANCODE_KP_6]; break;
-                           case 1: [v tapKey:SDL_SCANCODE_KP_8]; break;
-                           case 2: [v tapKey:SDL_SCANCODE_KP_2]; break;
+                           // the PC version's weapon groups on the number keys (1 melee and throwables, 2 pistols,
+                           // 3 submachine guns and shotguns, 4 rifles); the numpad (the console's D-pad) as well
+                           case 0: [v tapKey:SDL_SCANCODE_2]; [v tapKey:SDL_SCANCODE_KP_6]; break;
+                           case 1: [v tapKey:SDL_SCANCODE_3]; [v tapKey:SDL_SCANCODE_KP_8]; break;
+                           case 2: [v tapKey:SDL_SCANCODE_4]; [v tapKey:SDL_SCANCODE_KP_2]; break;
                            case 3: {  // the game: "press twice to pick a grenade"
                                [v tapKey:SDL_SCANCODE_1];
                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [v tapKey:SDL_SCANCODE_1]; });
                                break;
                            }
                            case 4: [v tapKey:SDL_SCANCODE_H]; break;  // Hide weapon
-                           case 5: [v tapKey:SDL_SCANCODE_KP_4]; break;
+                           case 5: [v tapKey:SDL_SCANCODE_1]; [v tapKey:SDL_SCANCODE_KP_4]; break;
                        }
                    }];
 }
