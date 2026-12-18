@@ -402,6 +402,35 @@ RT_IMPORT(common, SteamAPI_RestartAppIfNecessary) { return 0; }
 RT_IMPORT(common, SteamAPI_Shutdown) { return 0; }
 RT_IMPORT(common, SteamAPI_RunCallbacks) { return 0; }
 
+// ISteamApps: the DLC loader calls it without a NULL check. Thiscall: `this` in ecx, the args on the stack.
+// The DLC packs that are in the game folder are installed and owned; everything else answers no.
+RT_IMPORT(common, SteamApps) {
+    static uint32_t obj = 0;
+    if (!obj) {
+        auto zero = [](Ctx*) -> uint32_t { return 0; };
+        auto yes = [](Ctx*) -> uint32_t { return 1; };
+        const uint32_t vt = HeapAllocate(4 * 16, true);
+        W32(vt + 0x00, HostThunk("ISteamApps::BIsSubscribed", yes, kStdcall, 0));
+        W32(vt + 0x04, HostThunk("ISteamApps::BIsLowViolence", zero, kStdcall, 0));
+        W32(vt + 0x08, HostThunk("ISteamApps::BIsCybercafe", zero, kStdcall, 0));
+        W32(vt + 0x0c, HostThunk("ISteamApps::BIsVACBanned", zero, kStdcall, 0));
+        W32(vt + 0x10, HostThunk("ISteamApps::GetCurrentGameLanguage", zero, kStdcall, 0));
+        W32(vt + 0x14, HostThunk("ISteamApps::GetAvailableGameLanguages", zero, kStdcall, 0));
+        W32(vt + 0x18, HostThunk("ISteamApps::BIsSubscribedApp", [](Ctx* c) -> uint32_t {
+            Log("Steam: BIsSubscribedApp(%u) -> yes", Arg(c, 0));
+            return 1;
+        }, kStdcall, 4));
+        W32(vt + 0x1c, HostThunk("ISteamApps::BIsDlcInstalled", [](Ctx* c) -> uint32_t {
+            Log("Steam: BIsDlcInstalled(%u) -> yes", Arg(c, 0));
+            return 1;
+        }, kStdcall, 4));
+        for (uint32_t i = 8; i < 16; ++i) W32(vt + 4 * i, HostThunk("ISteamApps::(other)", zero, kStdcall, 0));
+        obj = HeapAllocate(8, true);
+        W32(obj, vt);
+    }
+    return obj;
+}
+
 }  // namespace rt
 
 namespace rt {
