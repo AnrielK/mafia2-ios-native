@@ -481,6 +481,8 @@ class Fn:
         elif m in ("pause", "nop", "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "prefetchw", "wait", "fwait",
                    "emms", "fnop"):
             pass
+        elif m in ("xlatb", "xlat"):
+            e(self.reg_write("al", "R8(c->r[3] + (c->r[0] & 0xffu))"))
         elif m == "cpuid":
             e("Cpuid(c);")
         elif m == "rdtsc":
