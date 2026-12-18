@@ -5,6 +5,7 @@
 // the callee's part of the return: pop the return address and, for stdcall, the argument bytes.
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <map>
 #include <mutex>
@@ -166,6 +167,9 @@ bool CallImport(Ctx* c, uint32_t target) {
     const uint32_t idx = (target - kThunkBase) / 4;
     if (idx >= Thunks().size()) return false;
     Thunk& t = Thunks()[idx];
+    static const bool trace = getenv("RT_TRACE") != nullptr;
+    if (trace) Log("[%x] %s!%s(%08x, %08x, %08x) from %08x", rt::CurrentThreadId(), t.dll.c_str(), t.name.c_str(),
+                   Arg(c, 0), Arg(c, 1), Arg(c, 2), R32(c->r[4]));
     uint32_t r = 0;
     if (t.fn) {
         r = t.fn(c);

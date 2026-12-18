@@ -322,13 +322,15 @@ class Fn:
                 elif n == 8:
                     e("{ int32_t t = (int8_t)c->r[0] * (int8_t)%s; c->r[0] = (c->r[0] & 0xffff0000u) | ((uint32_t)t & 0xffffu); c->cf = c->of = t != (int8_t)t; }" % a)
                 else:
-                    raise Unsupported("imul16")
+                    e("{ int32_t t = (int16_t)c->r[0] * (int16_t)%s; c->r[0] = (c->r[0] & 0xffff0000u) | ((uint32_t)t & 0xffffu); c->r[2] = (c->r[2] & 0xffff0000u) | (((uint32_t)t >> 16) & 0xffffu); c->cf = c->of = t != (int16_t)t; }" % a)
             else:
                 src = ops[1] if len(ops) == 2 else ops[1]
                 a = self.read(ops[0]) if len(ops) == 2 else self.read(src)
                 b = self.read(ops[1]) if len(ops) == 2 else self.read(ops[2], ops[0].size)
-                if n != 32:
-                    raise Unsupported("imul16")
+                if n == 16:
+                    e("{ int32_t t = (int16_t)(%s) * (int16_t)(%s); c->cf = c->of = t != (int16_t)t;" % (a, b))
+                    e("  " + self.write(ops[0], "(uint32_t)t") + " }")
+                    return
                 e("{ int64_t t = (int64_t)(int32_t)(%s) * (int32_t)(%s); c->cf = c->of = t != (int32_t)t;" % (a, b))
                 e("  " + self.write(ops[0], "(uint32_t)t") + " }")
         elif m == "mul":
@@ -463,6 +465,11 @@ class Fn:
             e("c->r[4] += %d; return;" % (4 + k))
         elif m == "int" and ops and ops[0].type == X.X86_OP_IMM:
             e("Interrupt(c, %du, 0x%08xu);" % (ops[0].imm & 0xff, ins.address))
+        elif m in ("lfence", "mfence", "sfence"):
+            e("__atomic_thread_fence(__ATOMIC_SEQ_CST);")
+        elif m in ("pause", "nop", "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "prefetchw", "wait", "fwait",
+                   "emms", "fnop"):
+            pass
         elif m == "cpuid":
             e("Cpuid(c);")
         elif m == "rdtsc":
@@ -606,6 +613,12 @@ class Fn:
             a = self.addr(ops[0])
             e("{ uint32_t a = %s; c->fpu_cw = R16(a); c->fpu_sw = R16(a + 4) & ~0x3800u; c->st_top = (R16(a + 4) >> 11) & 7;" % a)
             e("  for (int i = 0; i < 8; ++i) ST(i) = F80Load(a + 28 + 10 * i); }")
+        elif m in ("fnstenv", "fstenv"):
+            a = self.addr(ops[0])
+            e("{ uint32_t a = %s; memset(G(a), 0, 28); W16(a, (uint16_t)c->fpu_cw); W16(a + 4, (uint16_t)FStatus(c)); W16(a + 8, 0xffff); }" % a)
+        elif m == "fldenv":
+            a = self.addr(ops[0])
+            e("{ uint32_t a = %s; c->fpu_cw = R16(a); c->fpu_sw = R16(a + 4) & ~0x3800u; c->st_top = (R16(a + 4) >> 11) & 7; }" % a)
         elif m in ("fninit", "finit"):
             e("c->fpu_cw = 0x37f; c->fpu_sw = 0; c->st_top = 0;")
         elif m in ("fnclex", "fclex"):
@@ -823,6 +836,13 @@ class Fn:
             op_ = ">" if m == "pmaxsw" else "<"
             e("{ %s int16_t* a = (int16_t*)&%s; const int16_t* b = (const int16_t*)&s; for (int i = 0; i < 8; ++i) if (b[i] %s a[i]) a[i] = b[i]; }" % (
                 self.load128(ops[1]), d, op_))
+        elif m in ("punpcklbw", "punpcklwd", "punpckldq", "punpcklqdq", "punpckhbw", "punpckhwd", "punpckhdq", "punpckhqdq") and self.is_x(ops[0]):
+            d = self.xr(ops[0])
+            w = {"bw": 1, "wd": 2, "dq": 4, "qdq": 8}[m[7:] if m[6] in "lh" else m[6:]]
+            hi = m[6] == "h"
+            e("{ %s Xmm a = %s; const uint8_t* x = (const uint8_t*)&a + %d; const uint8_t* y = (const uint8_t*)&s + %d; uint8_t* o = (uint8_t*)&%s;"
+              " for (int i = 0; i < %d; ++i) { memcpy(o + 2 * i * %d, x + i * %d, %d); memcpy(o + (2 * i + 1) * %d, y + i * %d, %d); } }" % (
+                self.load128(ops[1]), d, 8 if hi else 0, 8 if hi else 0, d, 8 // w, w, w, w, w, w, w))
         elif m == "pshufd":
             d = self.xr(ops[0])
             imm = ops[2].imm & 0xff

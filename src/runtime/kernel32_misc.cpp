@@ -589,11 +589,53 @@ RT_IMPORT(kernel32, RtlUnwind) {
 
 RT_IMPORT(kernel32, FormatMessageA) { return 0; }
 
-// ---- resources (the exe's are not used by the game itself) ----
-RT_IMPORT(kernel32, FindResourceW) { return 0; }
-RT_IMPORT(kernel32, FindResourceExA) { return 0; }
-RT_IMPORT(kernel32, LoadResource) { return 0; }
-RT_IMPORT(kernel32, LockResource) { return 0; }
-RT_IMPORT(kernel32, SizeofResource) { return 0; }
+// ---- resources of the exe (string tables, dialogs): a resource handle is the data entry's address ----
+namespace {
+// The entry of id (or name: a guest string, UTF-16 in the directory) in a resource directory, 0 if none.
+uint32_t ResEntry(uint32_t rsrc, uint32_t dir, uint32_t id, const std::string* name) {
+    const uint32_t named = R16(dir + 12), ids = R16(dir + 14);
+    for (uint32_t i = 0; i < named + ids; ++i) {
+        const uint32_t e = dir + 16 + 8 * i, n = R32(e), off = R32(e + 4);
+        bool match;
+        if (n & 0x80000000u) {
+            if (!name) continue;
+            const uint32_t str = rsrc + (n & 0x7fffffffu);
+            std::string s;
+            for (uint32_t k = 0; k < R16(str); ++k) s += char(toupper(R16(str + 2 + 2 * k) & 0xff));
+            match = s == *name;
+        } else {
+            match = !name && n == id;
+        }
+        if (match) return off;
+    }
+    return 0;
+}
+uint32_t FindRes(uint32_t type, uint32_t name, bool wide) {
+    const uint32_t img = kImageBase, pe = img + R32(img + 0x3c);
+    const uint32_t rva = R32(pe + 24 + 96 + 2 * 8);
+    if (!rva) return 0;
+    const uint32_t rsrc = img + rva;
+    auto key = [&](uint32_t v, std::string* out) -> std::string* {
+        if (v < 0x10000) return nullptr;
+        *out = wide ? GuestWStr(v) : GuestStr(v);
+        for (auto& ch : *out) ch = char(toupper(ch));
+        return out;
+    };
+    std::string tn, nn;
+    uint32_t e = ResEntry(rsrc, rsrc, type, key(type, &tn));
+    if (!(e & 0x80000000u)) return 0;
+    e = ResEntry(rsrc, rsrc + (e & 0x7fffffffu), name, key(name, &nn));
+    if (!(e & 0x80000000u)) return 0;
+    const uint32_t langs = rsrc + (e & 0x7fffffffu);  // first language
+    if (R16(langs + 12) + R16(langs + 14) == 0) return 0;
+    const uint32_t le = R32(langs + 16 + 4);
+    return (le & 0x80000000u) ? 0 : rsrc + le;  // IMAGE_RESOURCE_DATA_ENTRY: rva, size
+}
+}  // namespace
+RT_IMPORT(kernel32, FindResourceExA) { return FindRes(Arg(c, 1), Arg(c, 2), false); }
+RT_IMPORT(kernel32, FindResourceW) { return FindRes(Arg(c, 2), Arg(c, 1), true); }
+RT_IMPORT(kernel32, LoadResource) { return Arg(c, 1) ? kImageBase + R32(Arg(c, 1)) : 0; }  // the data itself
+RT_IMPORT(kernel32, LockResource) { return Arg(c, 0); }
+RT_IMPORT(kernel32, SizeofResource) { return Arg(c, 1) ? R32(Arg(c, 1) + 4) : 0; }
 
 }  // namespace rt

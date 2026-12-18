@@ -43,6 +43,26 @@ RT_IMPORT(user32, RegisterClassExA) {
 RT_IMPORT(user32, CreateWindowExA) {
     g_style = Arg(c, 3);
     Log("CreateWindowExA(%s) %ux%u", GuestStr(Arg(c, 2)).c_str(), Arg(c, 6), Arg(c, 7));
+    if (g_wndproc) {
+        // WM_CREATE goes to the window procedure before CreateWindow returns; CREATESTRUCTA: lpCreateParams,
+        // hInstance, hMenu, hwndParent, cy, cx, y, x, style, lpszName, lpszClass, dwExStyle
+        const uint32_t cs = HeapAllocate(48, true);
+        W32(cs, Arg(c, 11));
+        W32(cs + 4, Arg(c, 10));
+        W32(cs + 16, g_height);
+        W32(cs + 20, g_width);
+        W32(cs + 32, g_style);
+        W32(cs + 36, Arg(c, 2));
+        W32(cs + 40, Arg(c, 1));
+        W32(cs + 44, Arg(c, 0));
+        CallGuest(g_wndproc, {kHwnd, 0x0001, 0, cs});
+        HeapRelease(cs);
+    }
+    // the window is shown and active: the game pauses itself while it is not
+    PostGuestMessage(0x0005, 0, g_width | g_height << 16);  // WM_SIZE
+    PostGuestMessage(0x001c, 1, 0);                          // WM_ACTIVATEAPP
+    PostGuestMessage(0x0006, 1, 0);                          // WM_ACTIVATE (WA_ACTIVE)
+    PostGuestMessage(0x0007, 0, 0);                          // WM_SETFOCUS
     return kHwnd;
 }
 RT_IMPORT(user32, DefWindowProcA) { return 0; }
@@ -239,6 +259,8 @@ RT_IMPORT(ole32, CoInitializeEx) { return 0; }
 RT_IMPORT(ole32, CoUninitialize) { return 0; }
 RT_IMPORT(ole32, CoCreateInstance) {
     if (Arg(c, 4)) W32(Arg(c, 4), 0);
+    const uint32_t g = Arg(c, 0);
+    Log("CoCreateInstance({%08x-%04x-%04x-...}): no such class here", R32(g), R16(g + 4), R16(g + 6));
     return 0x80040154u;  // REGDB_E_CLASSNOTREG
 }
 RT_IMPORT(ole32, CoSetProxyBlanket) { return 0; }
@@ -289,7 +311,7 @@ RT_IMPORT(winmm, waveOutGetNumDevs) { return 0; }
 RT_IMPORT(winmm, waveInGetNumDevs) { return 0; }
 
 // ---- Steam (common.dll): the GOG build does not need it ----
-RT_IMPORT(common, SteamAPI_Init) { return 0; }
+RT_IMPORT(common, SteamAPI_Init) { return 1; }  // the GOG build's common.dll reports success
 RT_IMPORT(common, SteamAPI_RestartAppIfNecessary) { return 0; }
 RT_IMPORT(common, SteamAPI_Shutdown) { return 0; }
 RT_IMPORT(common, SteamAPI_RunCallbacks) { return 0; }

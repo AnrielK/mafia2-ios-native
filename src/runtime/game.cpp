@@ -8,6 +8,13 @@ void RunGame(const std::string& game_dir, const std::string& user_dir) {
     SetGameDir(game_dir, user_dir);
     Image img;
     if (!LoadExe(HostPath(ExePathWin()), &img)) Fatal("cannot load mafia2.exe from %s/pc", game_dir.c_str());
+    // The game's Steam switch (a byte the exe initialises to 1): with it on, start-up asks SteamUser() etc. for
+    // objects only the Steam client (or a store's stand-in common.dll) has. Off, the game skips Steam altogether.
+    constexpr uint32_t kSteamEnabled = 0x01a95fecu;
+    if (R8(kSteamEnabled) == 1) {
+        W8(kSteamEnabled, 0);
+        Log("steam: off");
+    }
     BindImports();
     InitMainThread();
     Log("calling the entry point %08x", img.entry);
