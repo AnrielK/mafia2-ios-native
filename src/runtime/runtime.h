@@ -3,7 +3,8 @@
 // Guest memory layout (one flat 4 GiB window, g_mem):
 //   0x00010000 ..             TEBs, PEB, process parameters
 //   0x00400000 .. 0x0215d000  mafia2.exe at its preferred base (no relocations)
-//   0x02200000 .. 0x7f000000  arena: VirtualAlloc, heaps, thread stacks, the DLLs (relocated)
+//   0x02200000 .. 0x70000000  arena: VirtualAlloc, heaps, thread stacks
+//   0x70000000 .. 0x7e000000  the translated DLLs (PhysX), each at the address it was translated for
 //   0x7f000000 ..             import thunks: one address per IAT slot, never executed (Dispatch catches them)
 #pragma once
 #include <cstdarg>
@@ -17,7 +18,9 @@ namespace rt {
 
 constexpr uint32_t kImageBase = 0x00400000u;
 constexpr uint32_t kArenaLo = 0x02200000u;
-constexpr uint32_t kArenaHi = 0x7f000000u;
+constexpr uint32_t kArenaHi = 0x70000000u;
+constexpr uint32_t kPhysXCoreBase = 0x70000000u;  // the translated DLLs' load addresses
+constexpr uint32_t kNxCookingBase = 0x70400000u;
 constexpr uint32_t kThunkBase = 0x7f000000u;
 constexpr uint32_t kThunkSize = 0x00010000u;
 constexpr uint32_t kReturnToHost = 0x7f00fff0u;  // a guest call made by the host returns here
@@ -62,6 +65,10 @@ struct Image {
 // Loads mafia2.exe from the game folder at its base and points its IAT at the import thunks.
 bool LoadExe(const std::string& path, Image* out);
 const Image& MainImage();
+// Loads a DLL translated for the address base (tools/recomp with --base), runs its DllMain; returns base, or 0.
+uint32_t LoadDll(const std::string& host_path, const std::string& name, uint32_t base);
+uint32_t DllExport(const std::string& dll, const std::string& name);
+uint32_t DllByBase(uint32_t base, std::string* name);
 
 // ---- imports ----
 enum CallConv { kStdcall, kCdecl };

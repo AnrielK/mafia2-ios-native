@@ -460,6 +460,8 @@ class Fn:
         elif m == "ret":
             k = ops[0].imm if ops else 0
             e("c->r[4] += %d; return;" % (4 + k))
+        elif m == "int" and ops and ops[0].type == X.X86_OP_IMM:
+            e("Interrupt(c, %du, 0x%08xu);" % (ops[0].imm & 0xff, ins.address))
         elif m == "cpuid":
             e("Cpuid(c);")
         elif m == "rdtsc":

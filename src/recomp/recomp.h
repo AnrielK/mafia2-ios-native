@@ -58,6 +58,8 @@ void Dispatch(Ctx* c, uint32_t target);
 // cpuid (eax, ecx in; eax ebx ecx edx out) and the time stamp counter (runtime)
 void Cpuid(Ctx* c);
 uint64_t Rdtsc(void);
+// int n (int 3 and the assertion interrupts of the PhysX build): logged, execution goes on (runtime)
+void Interrupt(Ctx* c, uint32_t n, uint32_t at);
 // A call into code that was not translated: fatal with the address (runtime).
 void Untranslated(Ctx* c, uint32_t target);
 

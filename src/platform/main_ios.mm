@@ -20,6 +20,7 @@ void Bridge_SetHostWindow(void* w);
 void IosTouchControlsInstall(SDL_Window* window);
 namespace rt {
 void SetScreenSize(uint32_t w, uint32_t h);
+void SetPhysXDir(const std::string& dir);
 }
 namespace native {
 void InjectKey(int sc, bool down);
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
     setvbuf(stderr, nullptr, _IOLBF, 0);
     rt::SetLogFile(std::string(docs.UTF8String) + "/mafia2-native.log");
     rt::Log("Mafia II native (recompiled), game folder %s", g_game.c_str());
+    rt::SetPhysXDir(std::string(NSBundle.mainBundle.bundlePath.UTF8String) + "/physx");
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");

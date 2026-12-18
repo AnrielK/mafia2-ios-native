@@ -483,6 +483,10 @@ RT_IMPORT(kernel32, LoadLibraryA) {
 RT_IMPORT(kernel32, FreeLibrary) { return 1; }
 RT_IMPORT(kernel32, GetProcAddress) {
     const uint32_t name = Arg(c, 1);
+    std::string dll;
+    if (name >= 0x10000 && DllByBase(Arg(c, 0), &dll)) {
+        if (const uint32_t a = DllExport(dll, GuestStr(name))) return a;
+    }
     auto m = g_module_names.find(Arg(c, 0));
     if (m != g_module_names.end() && name >= 0x10000) {
         if (const uint32_t a = ProcAddress(m->second, GuestStr(name))) return a;

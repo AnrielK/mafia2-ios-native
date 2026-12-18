@@ -143,9 +143,11 @@ uint32_t ProcAddress(const std::string& dll, const std::string& name) {
 }
 
 void BindImports() {
+    static size_t bound = 0;  // thunks before this index were bound by an earlier call
     int missing = 0;
     std::string list;
-    for (Thunk& t : Thunks()) {
+    for (size_t i = bound; i < Thunks().size(); ++i) {
+        Thunk& t = Thunks()[i];
         if (t.fn) continue;
         auto it = Registry().find(t.dll + "!" + t.name);
         if (it != Registry().end()) {
@@ -155,7 +157,8 @@ void BindImports() {
             list += " " + t.dll + "!" + t.name;
         }
     }
-    Log("imports: %zu thunks, %d without a handler (they return 0):%s", Thunks().size(), missing, list.c_str());
+    Log("imports: %zu new thunks, %d without a handler (they return 0):%s", Thunks().size() - bound, missing, list.c_str());
+    bound = Thunks().size();
 }
 
 bool CallImport(Ctx* c, uint32_t target) {
@@ -247,4 +250,8 @@ extern "C" uint64_t Rdtsc(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
+}
+
+extern "C" void Interrupt(Ctx* c, uint32_t n, uint32_t at) {
+    rt::Log("int %u at %08x (esp %08x): ignored", n, at, c->r[4]);
 }

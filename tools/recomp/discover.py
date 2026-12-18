@@ -7,7 +7,7 @@
 # into the middle of a known function is kept as a block start of that function (switch targets), not a function.
 #
 # Output: functions.txt (start, number of blocks, number of instructions, end) and a summary.
-#   python3 -I tools/recomp/discover.py mafia2.exe out_dir
+#   python3 -I tools/recomp/discover.py mafia2.exe out_dir [load address of a DLL]
 import os
 import sys
 from collections import defaultdict
@@ -18,6 +18,11 @@ from capstone import x86 as X
 
 pe = pefile.PE(sys.argv[1])
 out = sys.argv[2]
+if len(sys.argv) > 3:  # a DLL: discovered at the address the runtime loads it at
+    new_base = int(sys.argv[3], 0)
+    if new_base != pe.OPTIONAL_HEADER.ImageBase:
+        pe.relocate_image(new_base)
+        pe.OPTIONAL_HEADER.ImageBase = new_base
 os.makedirs(out, exist_ok=True)
 base = pe.OPTIONAL_HEADER.ImageBase
 image = pe.get_memory_mapped_image()

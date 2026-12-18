@@ -44,6 +44,8 @@ echo "  $(wc -l < "$OUT/gen_cmds.txt") files to compile"
 run_parallel "$OUT/gen_cmds.txt"
 fi
 
+# the import list of these binaries, when the one in the repository does not match them (tools/ci/game-code.sh)
+[ -f "$GEN/import_list.inc" ] && cp "$GEN/import_list.inc" src/runtime/import_list.inc
 echo "runtime, bridge, Metal, platform"
 CXXFLAGS="$TARGET -std=c++17 -O2 -g -Wall -Wno-unused-parameter -Wno-unused-function $INC"
 for f in src/runtime/*.cpp src/bridge/*.cpp src/metal/*.cpp; do
@@ -70,6 +72,8 @@ rm -rf build/ios/Payload
 mkdir -p "$APP"
 cp "$OUT/MafiaIINative" "$APP/Mafia2Native"
 cp tools/ios/Info.plist "$APP/Info.plist"
+mkdir -p "$APP/physx"
+cp "$GEN"/physx/*.dll "$APP/physx/"
 if command -v ldid >/dev/null 2>&1; then ldid -Stools/ios/Mafia2Native.entitlements "$APP/Mafia2Native"; fi
 (cd build/ios && rm -f MafiaIINative.ipa && zip -qry MafiaIINative.ipa Payload)
 echo "build/ios/MafiaIINative.ipa"

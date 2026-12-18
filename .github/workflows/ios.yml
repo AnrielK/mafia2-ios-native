@@ -1,8 +1,10 @@
 # iOS build of the recompiled game.
 #
 # On push: a compile check of everything that is not game code (runtime, Direct3D bridge, Metal, platform).
-# Run manually (Actions > iOS build > Run workflow) for the IPA. That needs your own mafia2.exe (GOG, Mafia II 2010)
-# as an asset of a release tagged or named "game-files" in this private repository. The game code is generated on
+# Run manually (Actions > iOS build > Run workflow) for the IPA. That needs your own game binaries as assets of a
+# release tagged or named "game-files" in this private repository: mafia2.exe (GOG, Mafia II 2010) and the PhysX 2.8.3
+# DLLs (PhysXCore_283.dll and NxCooking_283.dll, or the installer NVIDIA PhysX System Software 9.10.0513 from the game's
+# __redist folder). The game code is generated on
 # Linux (tools/recomp: function discovery, then translation to C; cached by the exe's hash and the tools), compiled
 # on macOS, and the IPA goes to a draft release named "builds".
 name: iOS build
@@ -48,7 +50,7 @@ jobs:
       key: ${{ steps.keys.outputs.gen }}
     steps:
       - uses: actions/checkout@v4
-      - name: mafia2.exe from the game-files release
+      - name: Game binaries from the game-files release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -62,14 +64,13 @@ jobs:
           done
           cd "$RUNNER_TEMP/game"
           for z in *.zip; do [ -f "$z" ] && unzip -q -o "$z" && rm "$z"; done
-          exe=$(find . -iname mafia2.exe | head -1)
-          [ -n "$exe" ] || { echo "mafia2.exe is not in the game-files release"; exit 1; }
-          echo "EXE=$RUNNER_TEMP/game/$exe" >> "$GITHUB_ENV"
-          sha256sum "$exe"
-          echo "EXE_HASH=$(sha256sum "$exe" | cut -c1-16)" >> "$GITHUB_ENV"
+          find . -type f -exec sha256sum {} + | sort -k2 > "$RUNNER_TEMP/inputs.sha256"
+          cat "$RUNNER_TEMP/inputs.sha256"
+          echo "GAME_FILES=$RUNNER_TEMP/game" >> "$GITHUB_ENV"
+          echo "INPUTS_HASH=$(sha256sum "$RUNNER_TEMP/inputs.sha256" | cut -c1-16)" >> "$GITHUB_ENV"
       - name: Cache key
         id: keys
-        run: echo "gen=gen-$EXE_HASH-${{ hashFiles('tools/recomp/**') }}" >> "$GITHUB_OUTPUT"
+        run: echo "gen=gen-$INPUTS_HASH-${{ hashFiles('tools/recomp/**', 'tools/ci/game-code.sh', 'tools/runtime/gen_imports.py') }}" >> "$GITHUB_OUTPUT"
       - name: Generated code (cached)
         id: gen
         uses: actions/cache/restore@v4
@@ -85,11 +86,9 @@ jobs:
       - name: Discover and translate
         if: steps.gen.outputs.cache-hit != 'true'
         run: |
-          pip install -q capstone pefile
-          mkdir -p build/discover build/gen
-          python3 tools/recomp/discover.py "$EXE" build/discover
-          python3 tools/recomp/translate.py "$EXE" build/discover/functions.txt build/gen | tee build/translate.log | head -20
-          du -sh build/gen
+          sudo apt-get install -y -qq p7zip-full msitools > /dev/null
+          pip install -q capstone pefile olefile
+          sh tools/ci/game-code.sh
       - name: Save generated code
         if: steps.gen.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
