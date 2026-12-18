@@ -6,6 +6,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <strings.h>
 
 #include "runtime.h"
 
@@ -224,11 +225,60 @@ RT_IMPORT(gdi32, GetStockObject) { return 0x00020030u; }
 RT_IMPORT(gdi32, BitBlt) { return 1; }
 RT_IMPORT(gdi32, ExtEscape) { return 0; }
 
-// ---- advapi32: no registry (the game falls back to its defaults) ----
-RT_IMPORT(advapi32, RegOpenKeyExA) { return 2; }  // ERROR_FILE_NOT_FOUND
-RT_IMPORT(advapi32, RegOpenKeyExW) { return 2; }
-RT_IMPORT(advapi32, RegOpenKeyA) { return 2; }
-RT_IMPORT(advapi32, RegQueryValueExA) { return 2; }
+// ---- advapi32: a small read-only registry ----
+// The game finds PhysX through HKLM\SOFTWARE\AGEIA Technologies "PhysXCore Path" (then checks the version of
+// <path>\v2.8.3\PhysXCore.dll); everything else is absent and the game takes its defaults.
+namespace {
+const char kPhysXDir[] = "C:\\Program Files\\NVIDIA Corporation\\PhysX\\Engine";
+struct RegKey {
+    const char* path;  // lower case, under HKLM
+    const char* name;
+    const char* value;
+};
+const RegKey kRegistry[] = {
+    {"software\\ageia technologies", "PhysXCore Path", kPhysXDir},
+    {"software\\ageia technologies", "PhysX Version", "2.8.3.37"},
+};
+constexpr uint32_t kHklm = 0x80000002u, kKeyBase = 0x0b000000u;
+std::string LowerStr(std::string s) {
+    for (auto& ch : s) ch = char(tolower(ch));
+    while (!s.empty() && s.back() == '\\') s.pop_back();
+    return s;
+}
+uint32_t OpenKey(uint32_t root, const std::string& sub, uint32_t out) {
+    const std::string key = LowerStr(sub);
+    for (size_t i = 0; i < sizeof kRegistry / sizeof kRegistry[0]; ++i) {
+        if (root == kHklm && key == kRegistry[i].path) {
+            W32(out, kKeyBase + uint32_t(i));
+            return 0;
+        }
+    }
+    return 2;  // ERROR_FILE_NOT_FOUND
+}
+uint32_t QueryValue(uint32_t hkey, const std::string& name, uint32_t type, uint32_t data, uint32_t size_p) {
+    if (hkey < kKeyBase || hkey >= kKeyBase + 64) return 2;
+    const char* path = kRegistry[hkey - kKeyBase].path;
+    for (const RegKey& k : kRegistry) {
+        if (strcmp(k.path, path) != 0 || strcasecmp(k.name, name.c_str()) != 0) continue;
+        const uint32_t n = uint32_t(strlen(k.value)) + 1;
+        if (type) W32(type, 1);  // REG_SZ
+        if (data) {
+            if (!size_p || R32(size_p) < n) {
+                if (size_p) W32(size_p, n);
+                return 234;  // ERROR_MORE_DATA
+            }
+            memcpy(Ptr(data), k.value, n);
+        }
+        if (size_p) W32(size_p, n);
+        return 0;
+    }
+    return 2;
+}
+}  // namespace
+RT_IMPORT(advapi32, RegOpenKeyExA) { return OpenKey(Arg(c, 0), GuestStr(Arg(c, 1)), Arg(c, 4)); }
+RT_IMPORT(advapi32, RegOpenKeyExW) { return OpenKey(Arg(c, 0), GuestWStr(Arg(c, 1)), Arg(c, 4)); }
+RT_IMPORT(advapi32, RegOpenKeyA) { return OpenKey(Arg(c, 0), GuestStr(Arg(c, 1)), Arg(c, 2)); }
+RT_IMPORT(advapi32, RegQueryValueExA) { return QueryValue(Arg(c, 0), GuestStr(Arg(c, 1)), Arg(c, 3), Arg(c, 4), Arg(c, 5)); }
 RT_IMPORT(advapi32, RegQueryValueExW) { return 2; }
 RT_IMPORT(advapi32, RegEnumKeyA) { return 259; }  // ERROR_NO_MORE_ITEMS
 RT_IMPORT(advapi32, RegCloseKey) { return 0; }
@@ -291,10 +341,37 @@ RT_IMPORT(oleaut32, SysFreeString) {
 static ImportReg g_oa2("oleaut32", "#2", Imp_oleaut32_SysAllocString);
 static ImportReg g_oa6("oleaut32", "#6", Imp_oleaut32_SysFreeString);
 
-// ---- version ----
-RT_IMPORT(version, GetFileVersionInfoSizeA) { return 0; }
-RT_IMPORT(version, GetFileVersionInfoA) { return 0; }
-RT_IMPORT(version, VerQueryValueA) { return 0; }
+// ---- version: only PhysXCore.dll has a version here (2.8.3.37, the one translated) ----
+namespace {
+bool IsPhysXCore(const std::string& p) {
+    const std::string l = LowerStr(p);
+    return l.size() >= 13 && l.compare(l.size() - 13, 13, "physxcore.dll") == 0;
+}
+}  // namespace
+RT_IMPORT(version, GetFileVersionInfoSizeA) {
+    if (Arg(c, 1)) W32(Arg(c, 1), 0);
+    return IsPhysXCore(GuestStr(Arg(c, 0))) ? 0x100 : 0;
+}
+RT_IMPORT(version, GetFileVersionInfoA) {
+    if (!IsPhysXCore(GuestStr(Arg(c, 0))) || Arg(c, 2) < 0x60) return 0;
+    // a block whose root value (VerQueryValue "\\") is the VS_FIXEDFILEINFO at offset 0x28
+    const uint32_t b = Arg(c, 3);
+    memset(Ptr(b), 0, 0x60);
+    const uint32_t f = b + 0x28;
+    W32(f, 0xfeef04bdu);
+    W32(f + 4, 0x10000);
+    W32(f + 8, 2u << 16 | 8u);     // 2.8
+    W32(f + 12, 3u << 16 | 37u);   // .3.37
+    W32(f + 16, 2u << 16 | 8u);
+    W32(f + 20, 3u << 16 | 37u);
+    return 1;
+}
+RT_IMPORT(version, VerQueryValueA) {
+    if (GuestStr(Arg(c, 1)) != "\\") return 0;
+    W32(Arg(c, 2), Arg(c, 0) + 0x28);
+    W32(Arg(c, 3), 0x34);
+    return 1;
+}
 
 // ---- wtsapi32, userenv ----
 RT_IMPORT(wtsapi32, WTSRegisterSessionNotification) { return 1; }
