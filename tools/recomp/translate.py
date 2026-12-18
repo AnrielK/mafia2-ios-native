@@ -452,11 +452,12 @@ class Fn:
             e("if (%s) goto %s;" % (cnd, self.label(ta)))
         elif m == "call":
             t = ops[0]
-            e("c->r[4] -= 4; W32(c->r[4], 0x%08xu);" % nxt)
             if t.type == X.X86_OP_IMM:
+                e("c->r[4] -= 4; W32(c->r[4], 0x%08xu);" % nxt)
                 e(self.call_to(t.imm & 0xffffffff))
             else:
-                e("Dispatch(c, %s);" % self.read(t))
+                # the target is read before the return address is pushed (call [esp + n], call esp-relative)
+                e("{ uint32_t t = %s; c->r[4] -= 4; W32(c->r[4], 0x%08xu); Dispatch(c, t); }" % (self.read(t), nxt))
         elif m == "ret":
             k = ops[0].imm if ops else 0
             e("c->r[4] += %d; return;" % (4 + k))
