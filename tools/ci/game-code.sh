@@ -62,10 +62,21 @@ python3 tools/recomp/translate.py "$EXE" build/discover/exe/functions.txt build/
 python3 tools/recomp/translate.py "$CORE" build/discover/physxcore/functions.txt build/gen --module physxcore --base $CORE_BASE | head -6 &
 python3 tools/recomp/translate.py "$COOK" build/discover/nxcooking/functions.txt build/gen --module nxcooking --base $COOK_BASE | head -6 &
 wait
+# APEX (from the game's pc folder): load addresses as in src/runtime/runtime.h (kApexDlls)
+APEX_IMPORTS=""
+for n in release:0x70500000 clothing:0x70600000 destructible:0x70700000 emitter:0x70800000 iofx:0x70900000 particles:0x70a00000; do
+    m=${n%%:*}; b=${n##*:}
+    f=$(find_ci "APEX_$m.dll")
+    mkdir -p build/discover/apex_$m
+    python3 tools/recomp/discover.py "$f" build/discover/apex_$m $b | tail -1
+    python3 tools/recomp/translate.py "$f" build/discover/apex_$m/functions.txt build/gen --module apex_$m --base $b | head -3
+    cp "$f" build/gen/physx/
+    APEX_IMPORTS="$APEX_IMPORTS $f@$b"
+done
 cp "$CORE" build/gen/physx/PhysXCore_283.dll
 cp "$COOK" build/gen/physx/NxCooking_283.dll
 # the import list in the repository must describe these binaries
-python3 tools/runtime/gen_imports.py "$EXE" "$CORE@$CORE_BASE" "$COOK@$COOK_BASE" --spec-dir build/winespec > build/import_list.inc
+python3 tools/runtime/gen_imports.py "$EXE" "$CORE@$CORE_BASE" "$COOK@$COOK_BASE" $APEX_IMPORTS --spec-dir build/winespec > build/import_list.inc
 if ! cmp -s build/import_list.inc src/runtime/import_list.inc; then
     echo "src/runtime/import_list.inc differs from these binaries' imports: using the generated one"
     cp build/import_list.inc build/gen/import_list.inc

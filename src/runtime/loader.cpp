@@ -138,7 +138,11 @@ uint32_t LoadDll(const std::string& host_path, const std::string& name, uint32_t
             if (!e) break;
             const uint32_t iat = base + R32(d + 16) + k;
             std::string fn = (e & 0x80000000u) ? "#" + std::to_string(e & 0xffff) : GuestStr(base + e + 2);
-            AddImportThunk(iat, dll, fn);
+            if (const uint32_t direct = DllExport(dll, fn)) {
+                W32(iat, direct);  // another translated DLL (APEX modules -> APEX_release)
+            } else {
+                AddImportThunk(iat, dll, fn);
+            }
         }
     }
     Dll& dl = g_dlls[name];

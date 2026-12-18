@@ -1,6 +1,8 @@
 // PhysXLoader.dll: what NVIDIA's loader does, for the translated PhysXCore and NxCooking (PhysX 2.8.3).
 // Each Nx* export forwards to the core's Np* export (cdecl, same arguments). APEX is not there: NxCreateApexSDK
 // fails and the game runs without it. CUDA and Winsock imports of the core report "no device" / "no network".
+#include <dirent.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #include "runtime.h"
@@ -17,7 +19,16 @@ bool Exists(const std::string& p) {
 
 std::string Find(const char* name) {
     for (const std::string& dir : {g_dll_dir, HostPath("C:\\Mafia II\\physx"), HostPath("C:\\Mafia II\\pc")}) {
-        if (!dir.empty() && Exists(dir + "/" + name)) return dir + "/" + name;
+        if (dir.empty()) continue;
+        if (Exists(dir + "/" + name)) return dir + "/" + name;
+        if (DIR* d = opendir(dir.c_str())) {  // any case
+            std::string found;
+            while (dirent* e = readdir(d)) {
+                if (strcasecmp(e->d_name, name) == 0) found = dir + "/" + e->d_name;
+            }
+            closedir(d);
+            if (!found.empty()) return found;
+        }
     }
     return {};
 }
@@ -117,12 +128,40 @@ RT_IMPORT(physxloader, NxGetCookingLib) {
     return r;
 }
 
-RT_IMPORT(apex_release, NxCreateApexSDK) {
-    Log("APEX: NxCreateApexSDK -> not available");
-    if (Arg(c, 1)) W32(Arg(c, 1), 1);  // APEX_CE_NOT_FOUND-like
+uint32_t LoadTranslatedDll(const std::string& name) {
+    std::string base = name.substr(name.find_last_of("/\\") + 1);
+    for (auto& ch : base) ch = char(tolower(ch));
+    if (base.size() > 4 && base.compare(base.size() - 4, 4, ".dll") == 0) base.resize(base.size() - 4);
+    for (const DllSlot& d : kApexDlls) {
+        if (base == d.module) {
+            if (std::string("apex_release") != d.module && !LoadTranslatedDll("apex_release")) return 0;
+            if (!LoadCore()) return 0;
+            const std::string path = Find(d.file);
+            if (path.empty()) {
+                Log("APEX: %s not found", d.file);
+                return 0;
+            }
+            return LoadDll(path, d.module, d.base);
+        }
+    }
     return 0;
 }
-RT_IMPORT(apex_release, NxGetApexSDK) { return 0; }
+
+// NxCreateApexSDK(desc, errorCode*, version): cdecl
+RT_IMPORT(apex_release, NxCreateApexSDK) {
+    if (!LoadTranslatedDll("apex_release")) {
+        Log("APEX: NxCreateApexSDK -> not available");
+        if (Arg(c, 1)) W32(Arg(c, 1), 1);
+        return 0;
+    }
+    const uint32_t r = CallGuest(DllExport("apex_release", "NxCreateApexSDK"), {Arg(c, 0), Arg(c, 1), Arg(c, 2)}, kCdecl);
+    Log("APEX: NxCreateApexSDK -> %08x (error %u)", r, Arg(c, 1) ? R32(Arg(c, 1)) : 0);
+    return r;
+}
+RT_IMPORT(apex_release, NxGetApexSDK) {
+    if (!LoadTranslatedDll("apex_release")) return 0;
+    return CallGuest(DllExport("apex_release", "NxGetApexSDK"), {}, kCdecl);
+}
 
 // ---- CUDA runtime: no device ----
 namespace {

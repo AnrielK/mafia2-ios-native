@@ -478,6 +478,7 @@ RT_IMPORT(kernel32, GetModuleHandleExA) {
 RT_IMPORT(kernel32, LoadLibraryA) {
     const std::string n = GuestStr(Arg(c, 0));
     Log("LoadLibraryA(%s)", n.c_str());
+    if (const uint32_t b = LoadTranslatedDll(n)) return b;
     return ModuleHandle(n);
 }
 RT_IMPORT(kernel32, FreeLibrary) { return 1; }

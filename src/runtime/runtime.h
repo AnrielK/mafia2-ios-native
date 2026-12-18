@@ -21,6 +21,19 @@ constexpr uint32_t kArenaLo = 0x02200000u;
 constexpr uint32_t kArenaHi = 0x70000000u;
 constexpr uint32_t kPhysXCoreBase = 0x70000000u;  // the translated DLLs' load addresses
 constexpr uint32_t kNxCookingBase = 0x70400000u;
+// APEX: APEX_release.dll, then its modules (loaded by name through LoadLibrary)
+struct DllSlot {
+    const char* module;  // lower-case name without .dll, as in the import lists
+    const char* file;
+    uint32_t base;
+};
+constexpr DllSlot kApexDlls[] = {
+    {"apex_release", "APEX_release.dll", 0x70500000u},       {"apex_clothing", "APEX_Clothing.dll", 0x70600000u},
+    {"apex_destructible", "APEX_Destructible.dll", 0x70700000u}, {"apex_emitter", "APEX_Emitter.dll", 0x70800000u},
+    {"apex_iofx", "APEX_IOFX.dll", 0x70900000u},              {"apex_particles", "APEX_Particles.dll", 0x70a00000u},
+};
+// LoadLibrary of one of the translated DLLs (by file name, any case, any folder): its base, or 0
+uint32_t LoadTranslatedDll(const std::string& name);
 constexpr uint32_t kThunkBase = 0x7f000000u;
 constexpr uint32_t kThunkSize = 0x00010000u;
 constexpr uint32_t kReturnToHost = 0x7f00fff0u;  // a guest call made by the host returns here
