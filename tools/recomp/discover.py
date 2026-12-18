@@ -192,8 +192,15 @@ while True:  # phase-2 functions bring new pointers (push offset ctor in a const
 # An address the code stores as a callback (mov [obj+4], offset fn) that discovery took as part of another function
 # (reached by a jump into it): it is called through the pointer, so it gets an entry of its own (its blocks are
 # duplicated).
+def looks_like_start(t):  # aligned, after padding or a return: not a label inside a function (switch tables)
+    o = t - base
+    if t % 16 or o < 3:
+        return False
+    return image[o - 1] in (0xcc, 0x90, 0xc3) or image[o - 3] == 0xc2
+
+
 forced = 0
-for t in sorted(imm_targets):
+for t in sorted(imm_targets | {v for v in data_ptr_targets if looks_like_start(v)}):
     if t not in funcs and t in owner and is_code(t) and decode(t) is not None:
         pending.clear()
         walk_one(t, force=True)
