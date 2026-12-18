@@ -15,6 +15,20 @@ CC="xcrun --sdk iphoneos clang"
 TARGET="-target arm64-apple-ios15.0 -isysroot $SDK"
 INC="-I$ROOT/src/recomp -I$ROOT/src/runtime -I$ROOT/third_party/d3d9-headers/directx -I$ROOT/third_party/d3d9-headers/windows -I$ROOT/third_party/metal-cpp -I$DEPS/include"
 mkdir -p "$OUT/gen" "$OUT/src"
+
+# runs the commands of a file (one per line) $JOBS at a time; fails if any failed
+run_parallel() {
+    rm -rf "$OUT/jobs"
+    mkdir -p "$OUT/jobs"
+    n=0
+    while IFS= read -r line; do
+        n=$((n + 1))
+        printf '%s\n' "$line || touch $OUT/jobs/failed" > "$OUT/jobs/$n.sh"
+    done < "$1"
+    [ "$n" -gt 0 ] || return 0
+    ls "$OUT"/jobs/*.sh | xargs -P "$JOBS" -n 1 sh
+    [ ! -f "$OUT/jobs/failed" ]
+}
 sh tools/ios/build-deps.sh
 
 if [ -z "$CHECK_ONLY" ]; then
@@ -27,7 +41,7 @@ for src in "$GEN"/*.c; do
     fi
 done > "$OUT/gen_cmds.txt"
 echo "  $(wc -l < "$OUT/gen_cmds.txt") files to compile"
-tr '\n' '\0' < "$OUT/gen_cmds.txt" | xargs -0 -P "$JOBS" -I{} sh -c "{}"
+run_parallel "$OUT/gen_cmds.txt"
 fi
 
 echo "runtime, bridge, Metal, platform"
@@ -41,7 +55,7 @@ for f in src/platform/*.mm; do
     obj=$OUT/src/$(echo "$f" | tr / _ | sed 's/\.mm$/.o/')
     echo "$CC $CXXFLAGS -fobjc-arc -x objective-c++ -c $f -o $obj"
 done >> "$OUT/cmds.txt"
-tr '\n' '\0' < "$OUT/cmds.txt" | xargs -0 -P "$JOBS" -I{} sh -c "{}"
+run_parallel "$OUT/cmds.txt"
 
 [ -n "$CHECK_ONLY" ] && { echo "compile check done"; exit 0; }
 echo "link"
