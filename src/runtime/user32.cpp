@@ -2,6 +2,7 @@
 //
 // There is one window: the game's. Its window procedure is called directly with the messages the game needs (input
 // arrives through the message queue in input.cpp).
+#include <atomic>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -146,7 +147,11 @@ RT_IMPORT(user32, EnumDisplaySettingsA) {
     return 1;
 }
 RT_IMPORT(user32, SystemParametersInfoA) { return 1; }
-RT_IMPORT(user32, ShowCursor) { return 0; }
+RT_IMPORT(user32, ShowCursor) {
+    // the display counter: the game hides the cursor with while (ShowCursor(FALSE) >= 0)
+    static std::atomic<int32_t> count{0};
+    return uint32_t(Arg(c, 0) ? ++count : --count);
+}
 RT_IMPORT(user32, SetCursor) { return 0; }
 RT_IMPORT(user32, LoadCursorA) { return 0x00010040u; }
 RT_IMPORT(user32, LoadIconA) { return 0x00010050u; }
