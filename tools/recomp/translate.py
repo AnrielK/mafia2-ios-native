@@ -389,6 +389,10 @@ class Fn:
             e("{ uint32_t v = %s; c->r[4] -= 4; W32(c->r[4], v); }" % v)
         elif m == "pop":
             e("{ uint32_t v = R32(c->r[4]); c->r[4] += 4; %s }" % self.write(ops[0], "v"))
+        elif m in ("pushal", "pushad"):
+            e("{ uint32_t s0 = c->r[4]; for (int i = 0; i < 8; ++i) W32(s0 - 4 * (i + 1), i == 4 ? s0 : c->r[i]); c->r[4] = s0 - 32; }")
+        elif m in ("popal", "popad"):
+            e("{ uint32_t s0 = c->r[4]; for (int i = 0; i < 8; ++i) if (i != 4) c->r[i] = R32(s0 + 28 - 4 * i); c->r[4] = s0 + 32; }")
         elif m == "leave":
             e("c->r[4] = c->r[5]; c->r[5] = R32(c->r[4]); c->r[4] += 4;")
         elif m == "xchg" and ops[0].size == 4 and X.X86_OP_MEM in (ops[0].type, ops[1].type):
