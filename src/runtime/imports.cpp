@@ -38,9 +38,15 @@ const ListEntry kList[] = {
 #undef IMPORT
 };
 
+// Never reallocated (a thread can sit in a handler, e.g. WaitForSingleObject, while a DLL load adds thunks): room
+// for every thunk address of the thunk page, reserved up front.
 std::vector<Thunk>& Thunks() {
-    static std::vector<Thunk> t;
-    return t;
+    static std::vector<Thunk>* t = [] {
+        auto* v = new std::vector<Thunk>();
+        v->reserve(kThunkSize / 4);
+        return v;
+    }();
+    return *t;
 }
 std::map<std::string, ImportFn>& Registry() {
     static std::map<std::string, ImportFn> r;
@@ -107,6 +113,7 @@ void AddImportThunk(uint32_t iat, const std::string& dll, const std::string& nam
         }
     }
     if (t.arg_bytes < 0) Fatal("imports: %s!%s is not in import_list.inc", dll.c_str(), name.c_str());
+    if (Thunks().size() >= kThunkSize / 4 - 8) Fatal("imports: out of thunk addresses");
     W32(iat, kThunkBase + 4 * uint32_t(Thunks().size()));
     Thunks().push_back(t);
 }
@@ -168,6 +175,8 @@ bool CallImport(Ctx* c, uint32_t target) {
     const uint32_t idx = (target - kThunkBase) / 4;
     if (idx >= Thunks().size()) return false;
     Thunk& t = Thunks()[idx];
+    // what the return needs, read before the handler runs (it may block for a long time)
+    const uint32_t pop = 4 + (t.conv == kStdcall ? uint32_t(t.arg_bytes) : 0);
     static const bool trace = getenv("RT_TRACE") != nullptr;
     if (trace) Log("[%x] %s!%s(%08x, %08x, %08x) from %08x", rt::CurrentThreadId(), t.dll.c_str(), t.name.c_str(),
                    Arg(c, 0), Arg(c, 1), Arg(c, 2), R32(c->r[4]));
@@ -179,7 +188,7 @@ bool CallImport(Ctx* c, uint32_t target) {
         Log("imports: unimplemented %s!%s called from %08x (returns 0)", t.dll.c_str(), t.name.c_str(), R32(c->r[4]));
     }
     c->r[0] = r;
-    c->r[4] += 4 + (t.conv == kStdcall ? uint32_t(t.arg_bytes) : 0);
+    c->r[4] += pop;
     return true;
 }
 
