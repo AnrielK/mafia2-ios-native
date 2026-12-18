@@ -33,11 +33,13 @@ void Unmap(uint32_t a, uint32_t size) {
 uint32_t AllocLocked(uint32_t size, uint32_t at) {
     size = RoundUp(size ? size : 1, kGranule);
     if (at) {
-        at &= ~(kGranule - 1);
-        auto u = g_used.upper_bound(at);
-        if (u != g_used.begin() && at < std::prev(u)->first + std::prev(u)->second) {
-            return at;  // committing inside an existing reservation
+        {
+            auto u = g_used.upper_bound(at);
+            if (u != g_used.begin() && at < std::prev(u)->first + std::prev(u)->second) {
+                return at & ~0xfffu;  // committing pages inside an existing reservation: they are there already
+            }
         }
+        at &= ~(kGranule - 1);
         auto f = g_free.upper_bound(at);
         if (f == g_free.begin()) return 0;
         --f;
