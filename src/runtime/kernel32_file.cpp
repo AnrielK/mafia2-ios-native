@@ -92,6 +92,10 @@ uint32_t WinTimeOf(const struct timespec& ts, uint32_t out) {
 void SetGameDir(const std::string& game_root, const std::string& user_dir) {
     g_game_root = game_root;
     g_user_root = user_dir;
+    // the usual folders of a Windows user profile (the game creates only its own subfolders)
+    for (const char* d : {"", "/Documents", "/AppData", "/AppData/Roaming", "/AppData/Local", "/Desktop"}) {
+        mkdir((user_dir + d).c_str(), 0755);
+    }
 }
 std::string CurrentDirWin() { return g_cwd; }
 void SetCurrentDirWin(const std::string& p) { g_cwd = WinAbsolute(p); }
@@ -337,6 +341,10 @@ RT_IMPORT(kernel32, CreateDirectoryA) {
     const int r = mkdir(h.c_str(), 0755);
     ForgetDir(h);
     if (r && errno == EEXIST) SetLastError(183);
+    else if (r) {
+        SetLastError(3);  // ERROR_PATH_NOT_FOUND
+        Log("CreateDirectoryA(%s) failed: errno %d", GuestStr(Arg(c, 0)).c_str(), errno);
+    }
     return r == 0 ? 1 : 0;
 }
 RT_IMPORT(kernel32, RemoveDirectoryA) {
@@ -347,13 +355,25 @@ RT_IMPORT(kernel32, RemoveDirectoryA) {
 RT_IMPORT(kernel32, DeleteFileA) {
     const std::string h = HostPath(GuestStr(Arg(c, 0)));
     ForgetDir(h);
-    return unlink(h.c_str()) == 0 ? 1 : 0;
+    if (unlink(h.c_str()) == 0) return 1;
+    Log("DeleteFileA(%s) failed: errno %d", GuestStr(Arg(c, 0)).c_str(), errno);
+    SetLastError(2);
+    return 0;
 }
 RT_IMPORT(kernel32, MoveFileA) {
     const std::string a = HostPath(GuestStr(Arg(c, 0))), b = HostPath(GuestStr(Arg(c, 1)));
     ForgetDir(a);
     ForgetDir(b);
-    return rename(a.c_str(), b.c_str()) == 0 ? 1 : 0;
+    struct stat st;
+    if (stat(b.c_str(), &st) == 0) {  // Windows MoveFile does not overwrite
+        Log("MoveFileA(%s -> %s): target exists", GuestStr(Arg(c, 0)).c_str(), GuestStr(Arg(c, 1)).c_str());
+        SetLastError(183);
+        return 0;
+    }
+    if (rename(a.c_str(), b.c_str()) == 0) return 1;
+    Log("MoveFileA(%s -> %s) failed: errno %d", GuestStr(Arg(c, 0)).c_str(), GuestStr(Arg(c, 1)).c_str(), errno);
+    SetLastError(2);
+    return 0;
 }
 
 // ---- find ----
