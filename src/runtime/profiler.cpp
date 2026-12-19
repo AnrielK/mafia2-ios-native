@@ -88,9 +88,14 @@ Chain WalkChain(uint64_t pc, uint64_t fp) {
     return c;
 }
 
+// a symbol name; private symbols of the system libraries come back as "<redacted>": named by their library then
 std::string NameOf(uint64_t pc) {
     Dl_info info{};
-    return dladdr(reinterpret_cast<void*>(pc), &info) && info.dli_sname ? info.dli_sname : "?";
+    if (!dladdr(reinterpret_cast<void*>(pc), &info)) return "?";
+    if (info.dli_sname && strcmp(info.dli_sname, "<redacted>") != 0) return info.dli_sname;
+    if (!info.dli_fname) return "?";
+    const char* base = strrchr(info.dli_fname, '/');
+    return std::string("[") + (base ? base + 1 : info.dli_fname) + "]";
 }
 
 bool IsWait(const std::string& n) {
@@ -99,11 +104,7 @@ bool IsWait(const std::string& n) {
 
 void Print(const char* title, std::unordered_map<uint64_t, uint32_t>& hits, uint64_t total, bool busy_only) {
     std::unordered_map<std::string, uint32_t> by_fn;
-    for (auto& [pc, n] : hits) {
-        Dl_info info{};
-        std::string name = dladdr(reinterpret_cast<void*>(pc), &info) && info.dli_sname ? info.dli_sname : "?";
-        by_fn[name] += n;
-    }
+    for (auto& [pc, n] : hits) by_fn[NameOf(pc)] += n;
     uint64_t waits = 0;
     std::vector<std::pair<uint32_t, std::string>> top;
     for (auto& [name, n] : by_fn) {

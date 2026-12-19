@@ -9,6 +9,7 @@
 #include <ctime>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <mutex>
 #include <vector>
 
@@ -209,10 +210,7 @@ std::vector<GuestFnEntry>& FnTable() {
 // binary search over the sorted table took ~17 dependent loads). Built while the tables register (static
 // constructors, before any guest code runs), so lookups need no lock.
 namespace {
-struct FnSlot {
-    uint32_t va;  // 0: empty
-    GuestFn fn;
-};
+using FnSlot = GuestFnEntry;  // va 0: empty; the same layout as the call-site caches' entries (GuestIc)
 FnSlot* g_slots = nullptr;
 uint32_t g_slot_mask = 0;
 
@@ -233,12 +231,23 @@ void RebuildFnHash() {
     }
 }
 
-inline GuestFn FindFn(uint32_t va) {
+inline const FnSlot* FindSlot(uint32_t va) {
+    if (!g_slots) return nullptr;
     for (uint32_t i = SlotOf(va) & g_slot_mask;; i = (i + 1) & g_slot_mask) {
         const FnSlot& s = g_slots[i];
-        if (s.va == va) return s.fn;
+        if (s.va == va) return s.fn ? &s : nullptr;
         if (!s.va) return nullptr;
     }
+}
+
+// call-site cache entries for import thunks (fn NULL: DispatchImport), one per thunk address, never freed
+const GuestFnEntry* ImportEntry(uint32_t va) {
+    static std::mutex m;
+    static std::unordered_map<uint32_t, GuestFnEntry*> entries;
+    std::lock_guard<std::mutex> l(m);
+    GuestFnEntry*& e = entries[va];
+    if (!e) e = new GuestFnEntry{va, nullptr};
+    return e;
 }
 }  // namespace
 
@@ -262,30 +271,34 @@ void DumpRecentCalls() {
 }
 }  // namespace rt
 
-extern "C" void Dispatch(Ctx* c, uint32_t target) {
-    {
-        uint32_t* e = c->recent[c->recent_n++ & 31];
-        e[0] = target;
-        e[1] = c->r[4];
-        e[2] = c->r[1];
-    }
-    if (const GuestFn fn = g_slots ? FindFn(target) : nullptr) {
-        const uint32_t esp = c->r[4];
-        fn(c);
-        // a call returns with esp above the return address (ret / ret n): lower means the callee lost stack
-        // (a translation or calling convention error); logged once per function
-        if (c->r[4] < esp + 4 && R32(esp) != rt::kReturnToHost) {
-            static std::mutex m;
-            static std::set<uint32_t> seen;
-            std::lock_guard<std::mutex> l(m);
-            if (seen.insert(target).second) {
-                rt::Log("stack: %08x returned to %08x with esp %08x, %d bytes below the call's (thread %x)", target,
-                        R32(esp), c->r[4], int(esp + 4 - c->r[4]), rt::CurrentThreadId());
-            }
+namespace {
+void CallChecked(Ctx* c, uint32_t target, GuestFn fn) {
+    const uint32_t esp = c->r[4];
+    fn(c);
+    // a call returns with esp above the return address (ret / ret n): lower means the callee lost stack
+    // (a translation or calling convention error); logged once per function
+    if (c->r[4] < esp + 4 && R32(esp) != rt::kReturnToHost) {
+        static std::mutex m;
+        static std::set<uint32_t> seen;
+        std::lock_guard<std::mutex> l(m);
+        if (seen.insert(target).second) {
+            rt::Log("stack: %08x returned to %08x with esp %08x, %d bytes below the call's (thread %x)", target,
+                    R32(esp), c->r[4], int(esp + 4 - c->r[4]), rt::CurrentThreadId());
         }
+    }
+}
+
+// Dispatch's work after the recent-call ring; ic: the call site's cache to fill (null from plain Dispatch)
+void DispatchSlow(Ctx* c, uint32_t target, GuestIc* ic) {
+    if (const FnSlot* s = FindSlot(target)) {
+        if (ic) __atomic_store_n(&ic->e, s, __ATOMIC_RELEASE);
+        CallChecked(c, target, s->fn);
         return;
     }
-    if (rt::CallImport(c, target)) return;
+    if (rt::CallImport(c, target)) {
+        if (ic) __atomic_store_n(&ic->e, ImportEntry(target), __ATOMIC_RELEASE);
+        return;
+    }
     // a jump into a function further up this thread's stack (a catch block's continuation): resume it there
     for (EhResume* e = static_cast<EhResume*>(c->eh); e; e = e->prev) {
         if (target >= e->lo && target < e->hi) {
@@ -295,6 +308,23 @@ extern "C" void Dispatch(Ctx* c, uint32_t target) {
         }
     }
     Untranslated(c, target);
+}
+}  // namespace
+
+extern "C" void Dispatch(Ctx* c, uint32_t target) {
+    {
+        uint32_t* e = c->recent[c->recent_n++ & 31];
+        e[0] = target;
+        e[1] = c->r[4];
+        e[2] = c->r[1];
+    }
+    DispatchSlow(c, target, nullptr);
+}
+
+extern "C" void DispatchMiss(Ctx* c, uint32_t target, GuestIc* ic) { DispatchSlow(c, target, ic); }
+
+extern "C" void DispatchImport(Ctx* c, uint32_t target) {
+    if (!rt::CallImport(c, target)) DispatchSlow(c, target, nullptr);
 }
 
 extern "C" void Untranslated(Ctx* c, uint32_t target) {

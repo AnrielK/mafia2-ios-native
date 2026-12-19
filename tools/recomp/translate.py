@@ -258,7 +258,7 @@ class Fn:
     def call_to(self, t):
         if t in self.names:
             return "%s(c);" % self.names[t]
-        return "Dispatch(c, 0x%08xu);" % t
+        return "{ static GuestIc ic_; DispatchIC(c, 0x%08xu, &ic_); }" % t
 
     # ---- instructions ----
     def ins(self, ins):
@@ -497,12 +497,12 @@ class Fn:
                     self.need_indirect = True
                     e("default: jt = %s; goto L_indirect;" % idx)
                 else:
-                    e("default: Dispatch(c, %s); return;" % idx)
+                    e("default: { static GuestIc ic_; DispatchIC(c, %s, &ic_); return; }" % idx)
                 for i, ta in enumerate(sorted(set(x for x in entries if x is not None))):
                     e("case 0x%08xu: goto %s;" % (ta, self.label(ta)))
                 e("}")
             elif t.type == X.X86_OP_MEM and not t.mem.base and not t.mem.index:
-                e("Dispatch(c, %s); return;" % self.read(t))  # through a pointer variable or the IAT: a tail call
+                e("{ static GuestIc ic_; DispatchIC(c, %s, &ic_); return; }" % self.read(t))  # through a pointer variable or the IAT: a tail call
             else:
                 # jmp reg / jmp [reg...]: inside this function (a table the walk did not see) or a tail call
                 self.need_indirect = True
@@ -525,7 +525,8 @@ class Fn:
                 e(self.call_to(t.imm & 0xffffffff))
             else:
                 # the target is read before the return address is pushed (call [esp + n], call esp-relative)
-                e("{ uint32_t t = %s; c->r[4] -= 4; W32(c->r[4], 0x%08xu); Dispatch(c, t); }" % (self.read(t), nxt))
+                e("{ static GuestIc ic_; uint32_t t = %s; c->r[4] -= 4; W32(c->r[4], 0x%08xu); DispatchIC(c, t, &ic_); }"
+                  % (self.read(t), nxt))
         elif m == "ret":
             k = ops[0].imm if ops else 0
             e("c->r[4] += %d; return;" % (4 + k))
@@ -1145,7 +1146,7 @@ class Fn:
             self.out.append("switch (jt) {")
             for va in order:
                 self.out.append("case 0x%08xu: goto %s;" % (va, self.label(va)))
-            self.out.append("default: Dispatch(c, jt); return;")
+            self.out.append("default: { static GuestIc ic_; DispatchIC(c, jt, &ic_); return; }")
             self.out.append("}")
         self.out.append("}")
         def fix(mo):
@@ -1179,7 +1180,7 @@ class Fn:
 _REGS = ["c->r[%d]" % i for i in range(8)]
 _FLAGS = ["c->cf", "c->zf", "c->sf", "c->of", "c->pf", "c->af"]
 _LOCAL = {**{"c->r[%d]" % i: "g%d" % i for i in range(8)}, **{f: "F" + f[3:] for f in _FLAGS}}
-_SYNC_CALL = re.compile(r"\b(Dispatch|Cpuid|Interrupt|Untranslated|FCompareFlags|f_[0-9a-f]{8}(?:_body|_x86)?|N_\w+)\(c\b")
+_SYNC_CALL = re.compile(r"\b(DispatchIC|Dispatch|Cpuid|Interrupt|Untranslated|FCompareFlags|f_[0-9a-f]{8}(?:_body|_x86)?|N_\w+)\(c\b")
 _STATE = re.compile(r"c->r\[[0-7]\]|c->(?:cf|zf|sf|of|pf|af)\b")
 _SPILL = "".join("%s = %s, " % (k, v) for k, v in _LOCAL.items())
 _RELOAD = "".join(", %s = %s" % (v, k) for k, v in _LOCAL.items())

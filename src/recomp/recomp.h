@@ -68,6 +68,26 @@ typedef struct { uint32_t va; GuestFn fn; } GuestFnEntry;
 void RegisterFnTable(const GuestFnEntry* table, uint32_t count);
 // Indirect calls and jumps: the translated function for a guest address (runtime table), or the import thunk.
 void Dispatch(Ctx* c, uint32_t target);
+// The same with a cache at the call site: the entry of the target it last went to (an entry of the runtime's function
+// table, or one for an import thunk, fn NULL; never freed or changed once published), so a repeated target costs a
+// compare instead of the hash lookup and the call into Dispatch. A different target takes DispatchMiss, which does
+// what Dispatch does and updates the cache.
+typedef struct { const GuestFnEntry* e; } GuestIc;
+void DispatchMiss(Ctx* c, uint32_t target, GuestIc* ic);
+void DispatchImport(Ctx* c, uint32_t target);
+static inline void DispatchIC(Ctx* c, uint32_t target, GuestIc* ic) {
+    uint32_t* r = c->recent[c->recent_n++ & 31];  // the crash log's last indirect calls
+    r[0] = target;
+    r[1] = c->r[4];
+    r[2] = c->r[1];
+    const GuestFnEntry* e = __atomic_load_n(&ic->e, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(e != 0 && e->va == target, 1)) {
+        if (e->fn) e->fn(c);
+        else DispatchImport(c, target);
+        return;
+    }
+    DispatchMiss(c, target, ic);
+}
 // cpuid (eax, ecx in; eax ebx ecx edx out) and the time stamp counter (runtime)
 void Cpuid(Ctx* c);
 uint64_t Rdtsc(void);

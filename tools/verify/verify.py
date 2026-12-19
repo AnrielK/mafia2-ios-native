@@ -60,6 +60,8 @@ csrc = os.path.join(tmp, "t.c")
 with open(csrc, "w") as fo:
     fo.write('#include "recomp.h"\n#include <setjmp.h>\nuint8_t* g_mem;\n')
     fo.write("static jmp_buf g_jb;\nvoid Dispatch(Ctx* c, uint32_t t) { (void)c; (void)t; longjmp(g_jb, 2); }\n")
+    fo.write("void DispatchMiss(Ctx* c, uint32_t t, GuestIc* ic) { (void)ic; Dispatch(c, t); }\n")
+    fo.write("void DispatchImport(Ctx* c, uint32_t t) { Dispatch(c, t); }\n")
     fo.write("void Untranslated(Ctx* c, uint32_t t) { (void)c; (void)t; longjmp(g_jb, 3); }\n")
     for f in chosen:
         fo.write("void f_%08x(Ctx* c);\n" % f)
