@@ -2,6 +2,7 @@
 // Draw calls, pipelines and shader variants are in d3d9_draw.cpp.
 #include "d3d9_device.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -379,6 +380,10 @@ void Device::BeginCommandBuffer() {
                 Log("command buffer %llu failed (%u so far): %s", (unsigned long long)s, n + 1,
                     e ? e->localizedDescription()->utf8String() : "?");
             }
+        }
+        {
+            const double gpu = cb->GPUEndTime() - cb->GPUStartTime();
+            if (gpu > 0 && gpu < 1.0) g_frame.gpu_us.fetch_add(uint64_t(gpu * 1e6), std::memory_order_relaxed);
         }
         uint64_t cur = completed_.load();
         while (cur < s && !completed_.compare_exchange_weak(cur, s)) {}
@@ -793,6 +798,26 @@ HRESULT Device::Present(const RECT* src, const RECT* dst, HWND, const RGNDATA*) 
                 pending_pipelines_.size(), std::chrono::duration<double, std::milli>(compile_wait_).count());
         }
         if (rt_FrameMark) rt_FrameMark(ms);
+        // every 30 s: the frame time on the CPU side (Present to Present), the GPU's busy time per frame and the wait
+        // for a drawable; GPU time close to the frame time means the GPU limits the frame rate
+        static std::vector<uint32_t> frame_ms;
+        static auto window = now;
+        frame_ms.push_back(ms);
+        if (now - window >= std::chrono::seconds(30) && !frame_ms.empty()) {
+            const double secs = std::chrono::duration<double>(now - window).count();
+            std::vector<uint32_t> v = frame_ms;
+            std::sort(v.begin(), v.end());
+            double sum = 0;
+            for (uint32_t x : v) sum += x;
+            const uint64_t gpu = g_frame.gpu_us.exchange(0);
+            Log("frames: %zu in %.0f s (%.1f fps), frame avg %.1f ms, median %u, 95%% %u, max %u; GPU busy %.1f ms a frame; "
+                "waited for a drawable %.1f ms a frame",
+                v.size(), secs, v.size() / secs, sum / v.size(), v[v.size() / 2], v[v.size() * 95 / 100], v.back(),
+                gpu / 1000.0 / v.size(), drawable_wait_us_ / 1000.0 / v.size());
+            frame_ms.clear();
+            drawable_wait_us_ = 0;
+            window = now;
+        }
     }
     EndEncoders();
     int dw, dh, ww, wh;
@@ -808,7 +833,9 @@ HRESULT Device::Present(const RECT* src, const RECT* dst, HWND, const RGNDATA*) 
 #if TARGET_OS_OSX
     layer_->setDisplaySyncEnabled(pp_.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE);
 #endif
+    const auto dw0 = std::chrono::steady_clock::now();
     CA::MetalDrawable* drawable = dw > 0 && dh > 0 ? layer_->nextDrawable() : nullptr;
+    drawable_wait_us_ += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - dw0).count());
     if (drawable) {
         TexStorage* bb = backbuffer_->storage();
         MTL::Texture* src_tex = bb->tex;

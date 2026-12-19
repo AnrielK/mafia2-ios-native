@@ -13,6 +13,7 @@ namespace d3d9mtl {
 struct FrameCounters {
     std::atomic<uint32_t> textures{0}, buffers{0}, readbacks{0}, readbacks_skipped{0};
     std::atomic<uint64_t> upload_bytes{0}, buffer_bytes{0};
+    std::atomic<uint64_t> gpu_us{0};  // GPU time of the command buffers completed (for the 30 s frame report)
 };
 extern FrameCounters g_frame;
 
@@ -322,6 +323,7 @@ private:
     std::shared_ptr<PendingCompile> CompileAsync(const std::string& msl, const std::string& label);
     bool Settle(ShaderVariant& v);  // a variant's compile done (waits within the frame's budget); false: still running
     std::chrono::steady_clock::duration compile_wait_{};  // waited for compiles this frame (Present resets it)
+    uint64_t drawable_wait_us_ = 0;  // time in nextDrawable since the last frame report
     MTL::Function* VsVariant(VertexShader* vs, const VsKey& key);
     ShaderVariant* PsVariant(PixelShader* ps, const PsKey& key);
     MTL::RenderPipelineState* Pipeline(const PipelineKey& key, MTL::Function* vs, MTL::Function* ps, VertexDecl* decl, const ShaderInfo& vsinfo, const uint32_t* strides);

@@ -3,6 +3,7 @@
 // every 30 s the counts are resolved to function names (the translated f_<address>, the native N_*, the runtime's own)
 // and the top of the list goes to the log.
 #include <algorithm>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -30,6 +31,37 @@ uint64_t g_main_samples = 0;
 
 // samples of the current frame (rt_FrameMark at each Present): a slow frame lists where the game thread was during it
 std::vector<uint64_t> g_frame_main, g_frame_other;
+
+// call chains of the main thread's samples (return addresses from the frame-pointer chain, read while the thread is
+// suspended): the report names who waits when the thread is in a wait
+struct Chain {
+    uint64_t pc[8];
+    bool operator==(const Chain& o) const { return memcmp(pc, o.pc, sizeof pc) == 0; }
+};
+struct ChainHash {
+    size_t operator()(const Chain& c) const {
+        uint64_t h = 1469598103934665603ull;
+        for (uint64_t v : c.pc) h = (h ^ v) * 1099511628211ull;
+        return size_t(h);
+    }
+};
+std::unordered_map<Chain, uint32_t, ChainHash> g_main_chains;
+
+Chain WalkChain(uint64_t pc, uint64_t fp) {
+    Chain c{};
+    c.pc[0] = pc;
+    for (int i = 1; i < 8 && fp && !(fp & 7); ++i) {
+        uint64_t frame[2] = {0, 0};
+        vm_size_t got = 0;
+        if (vm_read_overwrite(mach_task_self(), vm_address_t(fp), sizeof frame, vm_address_t(frame), &got) != KERN_SUCCESS ||
+            got != sizeof frame)
+            break;
+        c.pc[i] = frame[1] & 0x0000ffffffffffffull;  // strip a pointer authentication signature
+        if (frame[0] <= fp) break;  // the chain goes up the stack
+        fp = frame[0];
+    }
+    return c;
+}
 
 std::string NameOf(uint64_t pc) {
     Dl_info info{};
@@ -71,6 +103,34 @@ void Report() {
         g_samples = g_main_samples = 0;
     }
     if (main_total) Print("main", main_hits, main_total, true);
+    std::unordered_map<Chain, uint32_t, ChainHash> chains;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        chains.swap(g_main_chains);
+    }
+    if (main_total) {
+        // waits, by the first frames in this program above the system wait call
+        Dl_info self{};
+        dladdr(reinterpret_cast<void*>(&Report), &self);
+        std::unordered_map<std::string, uint32_t> by;
+        for (auto& [c, n] : chains) {
+            if (!IsWait(NameOf(c.pc[0]))) continue;
+            std::string key;
+            int shown = 0;
+            for (int i = 1; i < 8 && c.pc[i] && shown < 4; ++i) {
+                Dl_info info{};
+                if (!dladdr(reinterpret_cast<void*>(c.pc[i] - 1), &info) || info.dli_fbase != self.dli_fbase) continue;
+                if (shown++) key += " < ";
+                key += info.dli_sname ? info.dli_sname : "?";
+            }
+            by[key.empty() ? NameOf(c.pc[0]) : key] += n;
+        }
+        std::vector<std::pair<uint32_t, std::string>> v;
+        for (auto& [k, n] : by) v.push_back({n, k});
+        std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
+        for (size_t i = 0; i < v.size() && i < 12; ++i)
+            Log("profile main wait: %5.2f%% %s", 100.0 * v[i].first / main_total, v[i].second.c_str());
+    }
     if (!total) return;
     Print("all", hits, total, true);
 }
@@ -87,13 +147,17 @@ void* SamplerMain(void*) {
         }
         std::vector<uint64_t> pcs;
         uint64_t main_pc = 0;
+        Chain main_chain{};
         for (thread_act_t t : threads) {
             if (thread_suspend(t) != KERN_SUCCESS) continue;
             arm_thread_state64_t st;
             mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
             if (thread_get_state(t, ARM_THREAD_STATE64, reinterpret_cast<thread_state_t>(&st), &n) == KERN_SUCCESS) {
                 pcs.push_back(arm_thread_state64_get_pc(st));
-                if (t == g_main) main_pc = pcs.back();
+                if (t == g_main) {
+                    main_pc = pcs.back();
+                    main_chain = WalkChain(main_pc, arm_thread_state64_get_fp(st));
+                }
             }
             thread_resume(t);
         }
@@ -105,6 +169,7 @@ void* SamplerMain(void*) {
                 ++g_main_hits[main_pc];
                 ++g_main_samples;
                 if (g_frame_main.size() < 20000) g_frame_main.push_back(main_pc);
+                ++g_main_chains[main_chain];
             }
             for (uint64_t pc : pcs) {
                 if (pc != main_pc && g_frame_other.size() < 100000) g_frame_other.push_back(pc);
