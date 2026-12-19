@@ -5,7 +5,16 @@
 
 #include "d3d9_metal.h"
 
+#include <atomic>
+
 namespace d3d9mtl {
+
+// Per-frame resource counters for the hitch report in Present (a frame over 100 ms logs what it created/uploaded).
+struct FrameCounters {
+    std::atomic<uint32_t> textures{0}, buffers{0}, readbacks{0};
+    std::atomic<uint64_t> upload_bytes{0}, buffer_bytes{0};
+};
+extern FrameCounters g_frame;
 
 struct Light {
     D3DLIGHT9 light{};

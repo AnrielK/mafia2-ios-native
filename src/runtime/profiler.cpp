@@ -28,6 +28,14 @@ thread_act_t g_main = MACH_PORT_NULL;
 std::unordered_map<uint64_t, uint32_t> g_main_hits;
 uint64_t g_main_samples = 0;
 
+// samples of the current frame (rt_FrameMark at each Present): a slow frame lists where the game thread was during it
+std::vector<uint64_t> g_frame_main, g_frame_other;
+
+std::string NameOf(uint64_t pc) {
+    Dl_info info{};
+    return dladdr(reinterpret_cast<void*>(pc), &info) && info.dli_sname ? info.dli_sname : "?";
+}
+
 bool IsWait(const std::string& n) {
     return n.find("wait") != std::string::npos || n.find("trap") != std::string::npos || n == "__semwait_signal";
 }
@@ -96,6 +104,10 @@ void* SamplerMain(void*) {
             if (main_pc) {
                 ++g_main_hits[main_pc];
                 ++g_main_samples;
+                if (g_frame_main.size() < 20000) g_frame_main.push_back(main_pc);
+            }
+            for (uint64_t pc : pcs) {
+                if (pc != main_pc && g_frame_other.size() < 100000) g_frame_other.push_back(pc);
             }
         }
         if (++ticks >= 15000) {  // 30 s
@@ -106,6 +118,37 @@ void* SamplerMain(void*) {
     return nullptr;
 }
 }  // namespace
+
+void FrameMark(uint32_t ms) {
+    std::vector<uint64_t> main, other;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        main.swap(g_frame_main);
+        other.swap(g_frame_other);
+    }
+    if (ms < 100 || main.empty()) return;
+    static uint32_t reported = 0;
+    if (++reported > 200) return;  // a long session does not fill the log
+    auto top = [](const std::vector<uint64_t>& pcs, bool busy_only, size_t n) {
+        std::unordered_map<std::string, uint32_t> by;
+        for (uint64_t pc : pcs) by[NameOf(pc)]++;
+        std::vector<std::pair<uint32_t, std::string>> v;
+        for (auto& [k, c] : by) {
+            if (busy_only && IsWait(k)) continue;
+            v.push_back({c, k});
+        }
+        std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first > b.first; });
+        std::string out;
+        for (size_t i = 0; i < v.size() && i < n; ++i) {
+            char b[160];
+            snprintf(b, sizeof b, "%s%s %u", i ? ", " : "", v[i].second.c_str(), v[i].first * 2);
+            out += b;
+        }
+        return out;
+    };
+    Log("hitch %u ms, game thread (ms): %s", ms, top(main, false, 12).c_str());
+    Log("hitch %u ms, other threads busy (ms): %s", ms, top(other, true, 8).c_str());
+}
 
 void ProfilerRegisterThread() {
     static std::once_flag once;
@@ -127,7 +170,10 @@ void ProfilerUnregisterThread() {
 }  // namespace rt
 #else
 namespace rt {
+void FrameMark(uint32_t) {}
 void ProfilerRegisterThread() {}
 void ProfilerUnregisterThread() {}
 }  // namespace rt
 #endif
+
+extern "C" void rt_FrameMark(uint32_t ms) { rt::FrameMark(ms); }

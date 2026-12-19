@@ -275,6 +275,7 @@ void TexStorage::Upload(UINT face, UINT level, const uint8_t* data, uint32_t pit
     const uint32_t dpitch = fi->block > 1 ? ((w + 3) / 4) * fi->bytes : ((w * fi->mtl_bytes + 3) & ~3u);
     const uint32_t dslice = dpitch * rows;
     Allocation a = dev->Upload(size_t(dslice) * d, 16);
+    g_frame.upload_bytes.fetch_add(uint64_t(dslice) * d, std::memory_order_relaxed);
     for (UINT z = 0; z < d; ++z) {
         const uint8_t* src = data + size_t(z) * SlicePitch(level) + size_t(y0 / fi->block) * pitch + size_t(x0 / fi->block) * fi->bytes;
         uint8_t* dst = a.cpu + size_t(z) * dslice;
@@ -301,6 +302,7 @@ void TexStorage::Readback(UINT face, UINT level, uint8_t* dst, uint32_t pitch) {
         std::chrono::steady_clock::time_point t0;
         ~Count() {
             g_readbacks.fetch_add(1, std::memory_order_relaxed);
+            g_frame.readbacks.fetch_add(1, std::memory_order_relaxed);
             g_readback_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
                                     std::memory_order_relaxed);
         }

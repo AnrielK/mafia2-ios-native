@@ -9,6 +9,9 @@
 #include <thread>
 #include <utility>
 
+// the runtime's profiler (weak: the D3D layer also builds without it)
+extern "C" void rt_FrameMark(uint32_t ms) __attribute__((weak));
+
 namespace d3d9mtl {
 
 void* WindowLayer(void* hwnd);
@@ -512,8 +515,12 @@ void Device::Recycle() {
     }
 }
 
+FrameCounters g_frame;
+
 MTL::Buffer* Device::NewBuffer(size_t size) {
     size = (size + 255) & ~size_t(255);
+    g_frame.buffers.fetch_add(1, std::memory_order_relaxed);
+    g_frame.buffer_bytes.fetch_add(size, std::memory_order_relaxed);
     auto it = free_buffers_.lower_bound(size);
     if (it != free_buffers_.end() && it->first <= size * 2) {
         MTL::Buffer* b = it->second;
@@ -769,6 +776,23 @@ HRESULT Device::Present(const RECT* src, const RECT* dst, HWND, const RGNDATA*) 
         cap_lines_.clear();
     }
     struct NextFrame { Device* d; ~NextFrame() { ++d->frame_no_; d->compile_wait_ = {}; d->CaptureFrameStart(); } } next_frame{this};
+    {
+        // hitch report: a frame over 100 ms says what it created and uploaded; the runtime's profiler adds where the
+        // game thread was (rt_FrameMark)
+        static auto last = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        const uint32_t ms = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now - last).count());
+        last = now;
+        const uint32_t tx = g_frame.textures.exchange(0), bf = g_frame.buffers.exchange(0), rb = g_frame.readbacks.exchange(0);
+        const uint64_t up = g_frame.upload_bytes.exchange(0), bb = g_frame.buffer_bytes.exchange(0);
+        if (ms >= 100 && frame_no_ > 60) {
+            Log("hitch: frame %u took %u ms: %u textures created, %llu KB uploaded, %u buffers (%llu KB), %u GPU readbacks, "
+                "%zu pipelines compiling, %.1f ms waited for compiles",
+                frame_no_, ms, tx, (unsigned long long)(up >> 10), bf, (unsigned long long)(bb >> 10), rb,
+                pending_pipelines_.size(), std::chrono::duration<double, std::milli>(compile_wait_).count());
+        }
+        if (rt_FrameMark) rt_FrameMark(ms);
+    }
     EndEncoders();
     int dw, dh, ww, wh;
     WindowSizes(window_, &dw, &dh, &ww, &wh);
@@ -845,6 +869,7 @@ static HRESULT CreateFailed(const char* fn, int line, HRESULT hr, const char* fm
 }
 
 HRESULT Device::CreateTexture(UINT w, UINT h, UINT levels, DWORD usage, D3DFORMAT fmt, D3DPOOL pool, IDirect3DTexture9** out, HANDLE*) {
+    g_frame.textures.fetch_add(1, std::memory_order_relaxed);
     if (!out || !w || !h) return CreateFailed(__func__, __LINE__, D3DERR_INVALIDCALL, "%ux%u lv %u usage %#x fmt %d pool %d", w, h, levels, unsigned(usage), int(fmt), int(pool));
     *out = nullptr;
     std::lock_guard<std::recursive_mutex> l(mutex_);
