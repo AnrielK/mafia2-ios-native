@@ -81,6 +81,7 @@ def walk(img, start, func_starts):
     work = [start]
     while work:
         va = work.pop()
+        cmp_imm = bound = None  # "cmp reg, N" then "ja": the switch index below it is at most N (MSVC's bound check)
         while True:
             if va in insns or not img.is_code(va):
                 break
@@ -93,6 +94,14 @@ def walk(img, start, func_starts):
                 break
             insns[va] = ins
             m, ops, nxt = ins.mnemonic, ins.operands, va + ins.size
+            if m == "cmp" and len(ops) == 2 and ops[0].type == X.X86_OP_REG and ops[1].type == X.X86_OP_IMM:
+                cmp_imm, bound = (ops[0].reg, ops[1].imm & 0xffffffff), None
+            elif m in ("ja", "jae") and cmp_imm:
+                bound, cmp_imm = (cmp_imm[0], cmp_imm[1] + (1 if m == "ja" else 0)), None
+            elif m != "jmp":
+                cmp_imm = None
+                if bound and len(ops) and ops[0].type == X.X86_OP_REG and ops[0].reg == bound[0]:
+                    bound = None  # the index register changed after the check
             if m == "jmp":
                 if ops[0].type == X.X86_OP_IMM:
                     t = ops[0].imm & 0xffffffff
@@ -102,6 +111,16 @@ def walk(img, start, func_starts):
                 elif ops[0].type == X.X86_OP_MEM and ops[0].mem.base == 0 and ops[0].mem.scale == 4 and ops[0].mem.index:
                     tbl, lst = ops[0].mem.disp & 0xffffffff, []
                     skipped = 0
+                    if bound and bound[0] == ops[0].mem.index and 0 < bound[1] <= 4096:
+                        # the bound check gives the table's exact size: no guessing where it ends
+                        lst = [img.u32(tbl + 4 * k) for k in range(bound[1])]
+                        if all(v is not None and img.is_code(v) for v in lst):
+                            switches[va] = lst
+                            for t in lst:
+                                targets.add(t)
+                                work.append(t)
+                            break
+                        lst = []
                     while len(lst) < 4096:
                         v = img.u32(tbl)
                         if v is None or not img.is_code(v) or (tbl in insns and lst):
