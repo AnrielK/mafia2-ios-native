@@ -417,9 +417,12 @@ class Fn:
         elif m == "pop":
             e("{ uint32_t v = R32(c->r[4]); c->r[4] += 4; %s }" % self.write(ops[0], "v"))
         elif m in ("pushal", "pushad"):
-            e("{ uint32_t s0 = c->r[4]; for (int i = 0; i < 8; ++i) W32(s0 - 4 * (i + 1), i == 4 ? s0 : c->r[i]); c->r[4] = s0 - 32; }")
+            # registers by name (no loop over c->r[i]): cache_state turns each c->r[N] into its local
+            e("{ uint32_t s0 = c->r[4]; " + " ".join("W32(s0 - %du, %s);" % (4 * (i + 1), "s0" if i == 4 else "c->r[%d]" % i)
+                                               for i in range(8)) + " c->r[4] = s0 - 32; }")
         elif m in ("popal", "popad"):
-            e("{ uint32_t s0 = c->r[4]; for (int i = 0; i < 8; ++i) if (i != 4) c->r[i] = R32(s0 + 28 - 4 * i); c->r[4] = s0 + 32; }")
+            e("{ uint32_t s0 = c->r[4]; " + " ".join("c->r[%d] = R32(s0 + %du);" % (i, 28 - 4 * i) for i in range(8) if i != 4)
+              + " c->r[4] = s0 + 32; }")
         elif m == "enter" and ops[1].imm == 0:  # enter n, 0 = push ebp; mov ebp, esp; sub esp, n
             e("c->r[4] -= 4; W32(c->r[4], c->r[5]); c->r[5] = c->r[4]; c->r[4] -= %du;" % (ops[0].imm & 0xffff))
         elif m == "leave":
@@ -1182,6 +1185,8 @@ def _close_paren(text, i):
 
 
 def cache_state(body):
+    if re.search(r"c->r\[[^0-7]", body):
+        raise Unsupported("register access by computed index")
     lines = body.split("\n")
     head = lines[0]  # "void f(Ctx* c) {" or the EH body's opening line
     out = []
@@ -1204,16 +1209,17 @@ def cache_state(body):
             if m.group(1) == "FCompareFlags":
                 res.append("(%s%s)" % (call, _RELOAD_F))
                 pos = close_at + 1
-            elif m2:  # a tail call: no read back, and the return needs no second write back
-                res.append("(%s%s); __RET_NOSPILL__" % (_SPILL_R, call))
+            elif m2:  # a jump out of the function (tail call): everything written back, flags included (the code
+                      # jumped to may test them: a function split in two by discovery); no read back
+                res.append("(%s%s); __RET_NOSPILL__" % (_SPILL, call))
                 pos = close_at + 1 + m2.end()
-            else:
-                res.append("(%s%s%s)" % (_SPILL_R, call, _RELOAD_R))
+            else:  # flags read back too: dead loads cost nothing, and a callee may return a flag (asm helpers)
+                res.append("(%s%s%s)" % (_SPILL_R, call, _RELOAD))
                 pos = close_at + 1
         res.append(l[pos:])
         l = "".join(res)
         # other returns: write back first
-        l = re.sub(r"\breturn;", "{ %s; return; }" % _SPILL_R.rstrip(", ").replace(", ", "; "), l)
+        l = re.sub(r"\breturn;", "{ %s; return; }" % _SPILL.rstrip(", ").replace(", ", "; "), l)
         l = l.replace("__RET_NOSPILL__", "return;")
         out.append(l)
     decl = "uint32_t " + ", ".join("%s = %s" % (v, k) for k, v in _LOCAL.items()) + ";"
