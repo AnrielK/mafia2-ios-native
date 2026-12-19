@@ -205,20 +205,58 @@ std::vector<GuestFnEntry>& FnTable() {
 }
 }  // namespace
 
+// Lookup for Dispatch: an open-addressing hash of the translated functions (one probe in the common case, where the
+// binary search over the sorted table took ~17 dependent loads). Built while the tables register (static
+// constructors, before any guest code runs), so lookups need no lock.
+namespace {
+struct FnSlot {
+    uint32_t va;  // 0: empty
+    GuestFn fn;
+};
+FnSlot* g_slots = nullptr;
+uint32_t g_slot_mask = 0;
+
+inline uint32_t SlotOf(uint32_t va) { return (va * 0x9e3779b1u) >> 7; }
+
+void RebuildFnHash() {
+    const std::vector<GuestFnEntry>& t = FnTable();
+    uint32_t size = 1;
+    while (size < t.size() * 2) size <<= 1;
+    delete[] g_slots;
+    g_slots = new FnSlot[size]();
+    g_slot_mask = size - 1;
+    for (const GuestFnEntry& e : t) {
+        if (!e.va) continue;
+        uint32_t i = SlotOf(e.va) & g_slot_mask;
+        while (g_slots[i].va && g_slots[i].va != e.va) i = (i + 1) & g_slot_mask;
+        g_slots[i] = {e.va, e.fn};
+    }
+}
+
+inline GuestFn FindFn(uint32_t va) {
+    for (uint32_t i = SlotOf(va) & g_slot_mask;; i = (i + 1) & g_slot_mask) {
+        const FnSlot& s = g_slots[i];
+        if (s.va == va) return s.fn;
+        if (!s.va) return nullptr;
+    }
+}
+}  // namespace
+
 extern "C" void RegisterFnTable(const GuestFnEntry* table, uint32_t count) {
     // called by static constructors before main: the images do not overlap, so a merge keeps the order
     std::vector<GuestFnEntry>& t = FnTable();
     t.insert(t.end(), table, table + count);
     std::sort(t.begin(), t.end(), [](const GuestFnEntry& a, const GuestFnEntry& b) { return a.va < b.va; });
+    RebuildFnHash();
 }
 
 // the last indirect calls of each thread (with esp and ecx), for the crash log
 namespace rt {
-thread_local uint32_t t_recent[32][3];
-thread_local uint32_t t_recent_n = 0;
 void DumpRecentCalls() {
-    for (uint32_t i = 0; i < 32 && i < t_recent_n; ++i) {
-        const uint32_t* e = t_recent[(t_recent_n - 1 - i) & 31];
+    Ctx* c = CurrentCtx();
+    if (!c) return;
+    for (uint32_t i = 0; i < 32 && i < c->recent_n; ++i) {
+        const uint32_t* e = c->recent[(c->recent_n - 1 - i) & 31];
         Log("  recent call %2u: %08x (esp %08x, ecx %08x)", i, e[0], e[1], e[2]);
     }
 }
@@ -226,25 +264,14 @@ void DumpRecentCalls() {
 
 extern "C" void Dispatch(Ctx* c, uint32_t target) {
     {
-        uint32_t* e = rt::t_recent[rt::t_recent_n++ & 31];
+        uint32_t* e = c->recent[c->recent_n++ & 31];
         e[0] = target;
         e[1] = c->r[4];
         e[2] = c->r[1];
     }
-    // binary search over the translated functions
-    const std::vector<GuestFnEntry>& t = FnTable();
-    size_t lo = 0, hi = t.size();
-    while (lo < hi) {
-        const size_t mid = (lo + hi) / 2;
-        if (t[mid].va < target) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    if (lo < t.size() && t[lo].va == target) {
+    if (const GuestFn fn = g_slots ? FindFn(target) : nullptr) {
         const uint32_t esp = c->r[4];
-        t[lo].fn(c);
+        fn(c);
         // a call returns with esp above the return address (ret / ret n): lower means the callee lost stack
         // (a translation or calling convention error); logged once per function
         if (c->r[4] < esp + 4 && R32(esp) != rt::kReturnToHost) {

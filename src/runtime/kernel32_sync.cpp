@@ -1,7 +1,9 @@
 // kernel32: handles, events, mutexes, semaphores, waits, critical sections, interlocked operations, threads, TLS.
 //
-// All waitable objects share one host mutex and condition variable: a state change wakes every waiter, which then
-// rechecks its objects (WaitForMultipleObjects with "wait all" stays simple and correct).
+// All waitable objects share one host mutex. Each waiting thread has its own condition variable, registered on the
+// objects it waits for; a state change wakes just those threads, which then recheck their objects
+// (WaitForMultipleObjects with "wait all" stays simple and correct). One process-wide condition variable woke all
+// ~30 waiting threads on every SetEvent, which cost the main thread several percent.
 #include <unistd.h>
 
 #include <chrono>
@@ -19,7 +21,12 @@ namespace rt {
 namespace {
 
 std::mutex g_mutex;  // guards the handle table and every waitable object's state
-std::condition_variable g_cv;
+std::vector<std::condition_variable*> g_all_waiters;  // for NotifyWaiters (a change it cannot attribute)
+
+// wakes the threads waiting on o; g_mutex held
+void WakeLocked(Object* o) {
+    for (void* w : o->waiters) static_cast<std::condition_variable*>(w)->notify_one();
+}
 std::map<uint32_t, std::shared_ptr<Object>> g_handles;
 uint32_t g_next_handle = 0x1000;
 
@@ -68,10 +75,10 @@ void OnThreadExit(uint32_t tid, uint32_t code) {
         if (auto t = it->second.lock()) {
             t->done = true;
             t->code = code;
+            WakeLocked(t.get());
         }
         g_threads.erase(it);
     }
-    g_cv.notify_all();
 }
 
 uint32_t AddLocked(std::shared_ptr<Object> o) {
@@ -140,7 +147,7 @@ bool CloseObjectHandle(uint32_t h) {
 
 void NotifyWaiters() {
     std::lock_guard<std::mutex> l(g_mutex);
-    g_cv.notify_all();
+    for (auto* w : g_all_waiters) w->notify_one();
 }
 
 uint32_t WaitObjects(const uint32_t* handles, uint32_t n, bool all, uint32_t timeout_ms) {
@@ -172,15 +179,31 @@ uint32_t WaitObjects(const uint32_t* handles, uint32_t n, bool all, uint32_t tim
         }
         return WAIT_TIMEOUT;
     };
+    uint32_t r = check();
+    if (r != WAIT_TIMEOUT || timeout_ms == 0) return r;
+    static thread_local std::condition_variable cv;
+    for (auto& o : objs) o->waiters.push_back(&cv);
+    g_all_waiters.push_back(&cv);
     for (;;) {
-        const uint32_t r = check();
-        if (r != WAIT_TIMEOUT || timeout_ms == 0) return r;
         if (timeout_ms == INFINITE) {
-            g_cv.wait(l);
-        } else if (g_cv.wait_until(l, deadline) == std::cv_status::timeout) {
-            return check();
+            cv.wait(l);
+        } else if (cv.wait_until(l, deadline) == std::cv_status::timeout) {
+            r = check();
+            break;
         }
+        r = check();
+        if (r != WAIT_TIMEOUT) break;
     }
+    auto drop = [](std::vector<void*>& v, void* p) {
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (v[i] == p) { v[i] = v.back(); v.pop_back(); return; }
+        }
+    };
+    for (auto& o : objs) drop(o->waiters, &cv);
+    for (size_t i = 0; i < g_all_waiters.size(); ++i) {
+        if (g_all_waiters[i] == &cv) { g_all_waiters[i] = g_all_waiters.back(); g_all_waiters.pop_back(); break; }
+    }
+    return r;
 }
 
 // ---- handles and waits ----
@@ -239,7 +262,7 @@ bool SetEventHandle(uint32_t h) {
     auto e = std::dynamic_pointer_cast<Event>(FindLocked(h));
     if (!e) return false;
     e->state = true;
-    g_cv.notify_all();
+    WakeLocked(e.get());
     return true;
 }
 RT_IMPORT(kernel32, SetEvent) { return SetEventHandle(Arg(c, 0)) ? 1 : 0; }
@@ -268,7 +291,7 @@ RT_IMPORT(kernel32, ReleaseMutex) {
     auto m = std::dynamic_pointer_cast<Mutex>(FindLocked(Arg(c, 0)));
     if (!m || m->owner != CurrentThreadId() || !m->count) return 0;
     if (--m->count == 0) m->owner = 0;
-    g_cv.notify_all();
+    WakeLocked(m.get());
     return 1;
 }
 RT_IMPORT(kernel32, CreateSemaphoreA) {
@@ -283,7 +306,7 @@ RT_IMPORT(kernel32, ReleaseSemaphore) {
     if (Arg(c, 2)) W32(Arg(c, 2), uint32_t(s->count));
     if (s->count + int32_t(Arg(c, 1)) > s->max) return 0;
     s->count += int32_t(Arg(c, 1));
-    g_cv.notify_all();
+    WakeLocked(s.get());
     return 1;
 }
 // Waitable timers: the game uses one to pace a thread; a timer here is an auto-reset event set by a host thread.
@@ -306,7 +329,7 @@ RT_IMPORT(kernel32, SetWaitableTimer) {
                 auto t = std::dynamic_pointer_cast<Timer>(FindLocked(h));
                 if (!t) return;
                 t->state = true;
-                g_cv.notify_all();
+                WakeLocked(t.get());
             }
             if (!period) return;
             std::this_thread::sleep_for(std::chrono::milliseconds(period));

@@ -33,6 +33,8 @@ typedef struct Ctx {
     uint32_t eflags_sys;  // EFLAGS bits other than the arithmetic ones and DF (ID, AC: the cpuid checks toggle them)
     void* eh;             // innermost EhResume of this thread
     uint64_t mm[8];       // MMX (separate from the x87 stack here: the code that uses them ends with emms)
+    uint32_t recent[32][3];  // the last indirect calls (target, esp, ecx) for the crash log; kept here, not in TLS
+    uint32_t recent_n;
 } Ctx;
 
 // A translated function with an exception registration: where Dispatch resumes it when guest code jumps to an

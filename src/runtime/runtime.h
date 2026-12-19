@@ -7,6 +7,7 @@
 //   0x70000000 .. 0x7e000000  the translated DLLs (PhysX), each at the address it was translated for
 //   0x7f000000 ..             import thunks: one address per IAT slot, never executed (Dispatch catches them)
 #pragma once
+#include <vector>
 #include <cstdarg>
 #include <cstdint>
 #include <cstring>
@@ -151,6 +152,9 @@ std::string ExePathWin();
 
 // ---- handles ----
 struct Object {
+    // condition variables of the threads waiting on this object (kernel32_sync.cpp, under its lock): a state change
+    // wakes only those threads, not every waiting thread of the process
+    std::vector<void*> waiters;
     virtual ~Object() = default;
     virtual bool Signaled(uint32_t tid) { (void)tid; return false; }
     virtual void Acquire(uint32_t tid) { (void)tid; }  // after a successful wait
