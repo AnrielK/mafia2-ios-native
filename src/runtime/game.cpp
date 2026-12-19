@@ -70,7 +70,7 @@ void RunGame(const std::string& game_dir, const std::string& user_dir) {
         return;
     }
     Log("calling the entry point %08x", img.entry);
-    ProfilerRegisterThread();
+    ProfilerRegisterThread(img.entry);
     const uint32_t r = CallGuest(img.entry, {});
     Log("entry point returned %u", r);
 }

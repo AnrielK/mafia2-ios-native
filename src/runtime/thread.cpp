@@ -70,7 +70,7 @@ void* ThreadMain(void* p) {
     t_ctx = c;
     t_tid = s.tid;
     uint32_t code;
-    ProfilerRegisterThread();
+    ProfilerRegisterThread(s.start);
     try {
         code = CallGuest(s.start, {s.param});
     } catch (const GuestThreadExit& e) {

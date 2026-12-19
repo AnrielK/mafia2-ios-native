@@ -13,7 +13,8 @@ namespace d3d9mtl {
 struct FrameCounters {
     std::atomic<uint32_t> textures{0}, buffers{0}, readbacks{0}, readbacks_skipped{0};
     std::atomic<uint64_t> upload_bytes{0}, buffer_bytes{0};
-    std::atomic<uint64_t> gpu_us{0};  // GPU time of the command buffers completed (for the 30 s frame report)
+    std::atomic<uint64_t> gpu_us{0};
+    std::atomic<uint64_t> passes{0}, draws{0};  // render passes and draw calls (for the 30 s frame report)  // GPU time of the command buffers completed (for the 30 s frame report)
 };
 extern FrameCounters g_frame;
 

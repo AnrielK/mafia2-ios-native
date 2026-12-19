@@ -25,6 +25,7 @@ std::vector<std::condition_variable*> g_all_waiters;  // for NotifyWaiters (a ch
 
 // wakes the threads waiting on o; g_mutex held
 void WakeLocked(Object* o) {
+    o->last_signaler = CurrentThreadId();
     for (void* w : o->waiters) static_cast<std::condition_variable*>(w)->notify_one();
 }
 std::map<uint32_t, std::shared_ptr<Object>> g_handles;
@@ -222,15 +223,36 @@ RT_IMPORT(kernel32, DuplicateHandle) {
     if (out) W32(out, AddLocked(o));
     return 1;
 }
+// a wait of the main thread, timed for the profiler: the guest's return address, the one of its caller (from the
+// ebp chain, when ebp looks like a frame on the stack) and who signaled the object that ended the wait
+uint32_t TimedWait(Ctx* c, const uint32_t* hs, uint32_t n, bool all, uint32_t timeout) {
+    if (!ProfilerIsMainThread()) return WaitObjects(hs, n, all, timeout);
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint32_t r = WaitObjects(hs, n, all, timeout);
+    const uint64_t us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+    if (us < 50) return r;
+    const uint32_t esp = c->r[4], ebp = c->r[5];
+    const uint32_t ret = R32(esp);
+    const uint32_t ret2 = ebp > esp && ebp - esp < 0x10000 ? R32(ebp + 4) : 0;
+    uint32_t signaler = 0;
+    if (r < WAIT_OBJECT_0 + n) {
+        std::lock_guard<std::mutex> l(g_mutex);
+        if (auto o = FindLocked(hs[all ? 0 : r - WAIT_OBJECT_0])) signaler = o->last_signaler;
+    } else {
+        signaler = 0xffffffffu;  // timed out
+    }
+    ProfilerMainWait(ret, ret2, signaler, us);
+    return r;
+}
 RT_IMPORT(kernel32, WaitForSingleObject) {
     const uint32_t h = Arg(c, 0);
-    return WaitObjects(&h, 1, false, Arg(c, 1));
+    return TimedWait(c, &h, 1, false, Arg(c, 1));
 }
 RT_IMPORT(kernel32, WaitForMultipleObjects) {
     const uint32_t n = Arg(c, 0);
     std::vector<uint32_t> hs(n);
     for (uint32_t i = 0; i < n; ++i) hs[i] = R32(Arg(c, 1) + 4 * i);
-    return WaitObjects(hs.data(), n, Arg(c, 2) != 0, Arg(c, 3));
+    return TimedWait(c, hs.data(), n, Arg(c, 2) != 0, Arg(c, 3));
 }
 RT_IMPORT(user32, MsgWaitForMultipleObjects) {
     const uint32_t n = Arg(c, 0);

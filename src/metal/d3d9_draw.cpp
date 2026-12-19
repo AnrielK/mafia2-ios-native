@@ -1095,8 +1095,10 @@ void Device::Draw(DrawCall& dc) {
     MTL::RenderCommandEncoder* e = enc_;
     if (!e || !dc.count) return;
     if (dc.indexed) {
+        g_frame.draws.fetch_add(1, std::memory_order_relaxed);
         e->drawIndexedPrimitives(dc.prim, dc.count, dc.itype, dc.ibuf, dc.ioffset, dc.instances, dc.base_vertex, 0);
     } else {
+        g_frame.draws.fetch_add(1, std::memory_order_relaxed);
         e->drawPrimitives(dc.prim, dc.start_vertex, dc.count, dc.instances);
     }
 }

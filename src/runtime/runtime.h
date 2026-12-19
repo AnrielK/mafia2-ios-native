@@ -59,8 +59,13 @@ void RunGame(const std::string& game_dir, const std::string& user_dir);
 // ---- log ----
 void Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 // Sampling profiler of the guest threads (profiler.cpp): each guest thread registers itself while it runs.
-void ProfilerRegisterThread();
+// start: the guest address the thread started at (the entry point for the main thread), to name it in the report
+void ProfilerRegisterThread(uint32_t start);
 void ProfilerUnregisterThread();
+// a wait of the main thread in WaitForSingleObject / WaitForMultipleObjects: where the guest called it from (return
+// addresses), how long it took and which guest thread last signaled the object that ended it (0: a host thread)
+bool ProfilerIsMainThread();
+void ProfilerMainWait(uint32_t ret, uint32_t ret2, uint32_t signaler, uint64_t us);
 [[noreturn]] void Fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void SetLogFile(const std::string& path);
 
@@ -155,6 +160,7 @@ struct Object {
     // condition variables of the threads waiting on this object (kernel32_sync.cpp, under its lock): a state change
     // wakes only those threads, not every waiting thread of the process
     std::vector<void*> waiters;
+    uint32_t last_signaler = 0;  // the guest thread that last changed the state (set, released), for the profiler
     virtual ~Object() = default;
     virtual bool Signaled(uint32_t tid) { (void)tid; return false; }
     virtual void Acquire(uint32_t tid) { (void)tid; }  // after a successful wait

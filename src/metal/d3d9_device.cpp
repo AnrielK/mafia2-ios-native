@@ -162,6 +162,7 @@ Device::Device(Direct3D9* d3d, MTL::Device* mtl, HWND window, DWORD flags, const
         rp->depthAttachment()->setClearDepth(1.0);
         rp->depthAttachment()->setStoreAction(MTL::StoreActionStore);
         MTL::RenderCommandEncoder* e = cmd_->renderCommandEncoder(rp);
+        g_frame.passes.fetch_add(1, std::memory_order_relaxed);
         e->endEncoding();
         rp->release();
     }
@@ -632,6 +633,7 @@ void Device::BeginPass() {
         rp->setVisibilityResultBuffer(v.buf);
     }
     enc_ = cmd_->renderCommandEncoder(rp);
+    g_frame.passes.fetch_add(1, std::memory_order_relaxed);
     enc_->retain();
     rp->release();
     pending_clear_ = PendingClear();
@@ -811,9 +813,10 @@ HRESULT Device::Present(const RECT* src, const RECT* dst, HWND, const RGNDATA*) 
             for (uint32_t x : v) sum += x;
             const uint64_t gpu = g_frame.gpu_us.exchange(0);
             Log("frames: %zu in %.0f s (%.1f fps), frame avg %.1f ms, median %u, 95%% %u, max %u; GPU busy %.1f ms a frame; "
-                "waited for a drawable %.1f ms a frame",
+                "waited for a drawable %.1f ms a frame; %.0f render passes, %.0f draws a frame",
                 v.size(), secs, v.size() / secs, sum / v.size(), v[v.size() / 2], v[v.size() * 95 / 100], v.back(),
-                gpu / 1000.0 / v.size(), drawable_wait_us_ / 1000.0 / v.size());
+                gpu / 1000.0 / v.size(), drawable_wait_us_ / 1000.0 / v.size(), double(g_frame.passes.exchange(0)) / v.size(),
+                double(g_frame.draws.exchange(0)) / v.size());
             frame_ms.clear();
             drawable_wait_us_ = 0;
             window = now;
@@ -860,6 +863,7 @@ HRESULT Device::Present(const RECT* src, const RECT* dst, HWND, const RGNDATA*) 
             rp->colorAttachments()->object(0)->setStoreAction(MTL::StoreActionMultisampleResolve);
             rp->colorAttachments()->object(0)->setResolveTexture(tmp);
             MTL::RenderCommandEncoder* e = cmd_->renderCommandEncoder(rp);
+            g_frame.passes.fetch_add(1, std::memory_order_relaxed);
             e->endEncoding();
             rp->release();
             src_tex = tmp;
@@ -1796,6 +1800,7 @@ bool Device::BlitQuad(MTL::Texture* src, const MTL::Region& sr, MTL::Texture* ds
     }
     a->setStoreAction(MTL::StoreActionStore);
     MTL::RenderCommandEncoder* e = cmd_->renderCommandEncoder(rp);
+    g_frame.passes.fetch_add(1, std::memory_order_relaxed);
     rp->release();
     MTL::PixelFormat f = dst->pixelFormat();
     MTL::RenderPipelineState* pso = UtilPipeline(1, &f, 1, MTL::PixelFormatInvalid, MTL::PixelFormatInvalid, 1, 0xf);
@@ -1858,6 +1863,7 @@ HRESULT Device::StretchRect(IDirect3DSurface9* src_i, const RECT* srect, IDirect
         a->setResolveLevel(dst->level());
         a->setResolveSlice(dslice);
         MTL::RenderCommandEncoder* e = cmd_->renderCommandEncoder(rp);
+        g_frame.passes.fetch_add(1, std::memory_order_relaxed);
         e->endEncoding();
         rp->release();
         return D3D_OK;
@@ -1878,6 +1884,7 @@ HRESULT Device::StretchRect(IDirect3DSurface9* src_i, const RECT* srect, IDirect
         rp->colorAttachments()->object(0)->setStoreAction(MTL::StoreActionMultisampleResolve);
         rp->colorAttachments()->object(0)->setResolveTexture(tmp);
         MTL::RenderCommandEncoder* e = cmd_->renderCommandEncoder(rp);
+        g_frame.passes.fetch_add(1, std::memory_order_relaxed);
         e->endEncoding();
         rp->release();
         tmp->autorelease();
@@ -1913,6 +1920,7 @@ HRESULT Device::ColorFill(IDirect3DSurface9* s_i, const RECT* rect, D3DCOLOR col
     a->setClearColor(MTL::ClearColor(c[0], c[1], c[2], c[3]));
     a->setStoreAction(MTL::StoreActionStore);
     MTL::RenderCommandEncoder* e = cmd_->renderCommandEncoder(rp);
+    g_frame.passes.fetch_add(1, std::memory_order_relaxed);
     rp->release();
     if (!full) {
         MTL::PixelFormat f = st->tex->pixelFormat();
@@ -2000,6 +2008,7 @@ HRESULT Device::GetRenderTargetData(IDirect3DSurface9* rt_i, IDirect3DSurface9* 
         rp->colorAttachments()->object(0)->setStoreAction(MTL::StoreActionMultisampleResolve);
         rp->colorAttachments()->object(0)->setResolveTexture(tmp);
         MTL::RenderCommandEncoder* e = cmd_->renderCommandEncoder(rp);
+        g_frame.passes.fetch_add(1, std::memory_order_relaxed);
         e->endEncoding();
         rp->release();
         tmp->autorelease();
