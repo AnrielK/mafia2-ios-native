@@ -783,12 +783,13 @@ HRESULT Device::Present(const RECT* src, const RECT* dst, HWND, const RGNDATA*) 
         const auto now = std::chrono::steady_clock::now();
         const uint32_t ms = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now - last).count());
         last = now;
-        const uint32_t tx = g_frame.textures.exchange(0), bf = g_frame.buffers.exchange(0), rb = g_frame.readbacks.exchange(0);
+        const uint32_t tx = g_frame.textures.exchange(0), bf = g_frame.buffers.exchange(0), rb = g_frame.readbacks.exchange(0),
+                       rs = g_frame.readbacks_skipped.exchange(0);
         const uint64_t up = g_frame.upload_bytes.exchange(0), bb = g_frame.buffer_bytes.exchange(0);
         if (ms >= 100 && frame_no_ > 60) {
-            Log("hitch: frame %u took %u ms: %u textures created, %llu KB uploaded, %u buffers (%llu KB), %u GPU readbacks, "
-                "%zu pipelines compiling, %.1f ms waited for compiles",
-                frame_no_, ms, tx, (unsigned long long)(up >> 10), bf, (unsigned long long)(bb >> 10), rb,
+            Log("hitch: frame %u took %u ms: %u textures created, %llu KB uploaded, %u buffers (%llu KB), %u GPU readbacks "
+                "(%u avoided), %zu pipelines compiling, %.1f ms waited for compiles",
+                frame_no_, ms, tx, (unsigned long long)(up >> 10), bf, (unsigned long long)(bb >> 10), rb, rs,
                 pending_pipelines_.size(), std::chrono::duration<double, std::milli>(compile_wait_).count());
         }
         if (rt_FrameMark) rt_FrameMark(ms);

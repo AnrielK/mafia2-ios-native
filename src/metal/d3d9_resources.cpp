@@ -220,8 +220,14 @@ HRESULT TexStorage::Lock(UINT face, UINT level, const RECT* rect, const D3DBOX* 
         base = lk.heap.data();
         // D3D9 hands back the current contents unless DISCARD: a lock that rewrites only part of a texture (UI atlases,
         // glyph caches) must not upload zeros over the rest.
+        // A lock over the whole level that is going to be written (not READONLY, not a render target the game reads
+        // back) gets rewritten entirely: the streaming code locks hundreds of mip levels without DISCARD while a part
+        // of the city loads, and reading each back from the GPU (a wait for the GPU every time) stalled the game
+        // thread for 100-300 ms.
+        const bool rewrite = lk.whole && !(flags & D3DLOCK_READONLY) && !(usage & D3DUSAGE_RENDERTARGET);
         const bool need_old = (flags & D3DLOCK_READONLY) || (usage & D3DUSAGE_RENDERTARGET) ||
-                              (!(flags & D3DLOCK_DISCARD) && written_[Sub(face, level)]);
+                              (!(flags & D3DLOCK_DISCARD) && written_[Sub(face, level)] && !rewrite);
+        if (rewrite && !(flags & D3DLOCK_DISCARD) && written_[Sub(face, level)]) g_frame.readbacks_skipped.fetch_add(1, std::memory_order_relaxed);
         if (need_old && written_[Sub(face, level)] && tex && !fi->convert) Readback(face, level, base, lk.pitch);
     }
     const size_t off = size_t(b.Front) * lk.slice + size_t(b.Top / fi->block) * lk.pitch + size_t(b.Left / fi->block) * fi->bytes;
